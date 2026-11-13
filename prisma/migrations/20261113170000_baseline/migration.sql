@@ -1,0 +1,2 @@
+-- Pacificvido baseline.
+-- No application tables yet. Later migrations add the schema.

@@ -1,0 +1,153 @@
+# Pacificvido backend
+
+NestJS 12 API for the Pacificvido private video host. This repository is the production foundation: configuration, Prisma ORM 7, PostgreSQL through the driver adapter, and health checks. It does not contain user, room, or video models yet.
+
+PostgreSQL is not connected in this workspace unless you set `DATABASE_URL` and run the app against a database you control. Railway deploy is not done from here.
+
+## Stack
+
+- Node.js 24 LTS (`.node-version`, `engines`)
+- NestJS 12, TypeScript, ESM
+- npm
+- PostgreSQL
+- Prisma ORM 7.10 (`prisma-client` generator, `prisma7.config.ts`, `@prisma/adapter-pg`)
+- `@nestjs/config`
+- Vitest (the test runner shipped with the NestJS 12 ESM CLI)
+- Railway Railpack
+
+NestJS 12 publishes ESM-only packages. The official CLI pairs that module system with Vitest. Jest is not used.
+
+## Prerequisites
+
+- Node.js 24.19 or another 24.x release
+- npm 11
+- A PostgreSQL database when you want to apply migrations or call `GET /api/health/db` successfully
+
+Check the local toolchain in PowerShell:
+
+```powershell
+node -v
+npm -v
+```
+
+## Setup
+
+From this directory:
+
+```powershell
+Copy-Item .env.example .env
+```
+
+Edit `.env` and replace `USER`, `PASSWORD`, `HOST`, and `DATABASE` with the real PostgreSQL values. Do not commit `.env`.
+
+```powershell
+npm ci
+npm run prisma:generate
+npm run start:dev
+```
+
+`npm ci` needs the committed `package.json` allowlist for Prisma install scripts (`allowScripts`). After a Prisma upgrade, approve the new engine scripts:
+
+```powershell
+npm approve-scripts prisma @prisma/engines
+```
+
+The API listens on `0.0.0.0` and `PORT` (default in the example is 3000).
+
+- `GET http://localhost:3000/api/health` checks the process only.
+- `GET http://localhost:3000/api/health/db` runs `SELECT 1`. A database failure returns HTTP 503 and a fixed JSON body. The response does not include the driver error or the connection string.
+
+If PostgreSQL is down, the process still starts. `/api/health` stays available. Startup logs the error name only.
+
+## Scripts
+
+| Script | Purpose |
+| --- | --- |
+| `npm run build` | `prisma generate`, then `nest build` |
+| `npm run start:prod` | `node dist/main.js` |
+| `npm run prisma:generate` | Generate Prisma Client into `src/generated/prisma` |
+| `npm run prisma:migrate:dev` | Create a migration from the schema against a development database |
+| `npm run prisma:migrate:deploy` | Apply committed migrations. Use this only when you intend to change that database |
+| `npm test` | Unit tests, one run |
+| `npm run test:e2e` | Health e2e tests with Prisma mocked |
+| `npm run lint` | Oxlint |
+
+`prisma db push` is not part of the workflow. Production schema changes go through committed migrations and `prisma migrate deploy`.
+
+There are no application tables yet. `prisma/migrations/20261113170000_baseline` only records an empty baseline.
+
+## Environment
+
+Required:
+
+| Variable | Role |
+| --- | --- |
+| `NODE_ENV` | `development`, `test`, or `production` |
+| `PORT` | HTTP port. Railway injects this at runtime |
+| `DATABASE_URL` | PostgreSQL URL, for example `postgresql://USER:PASSWORD@HOST:5432/DATABASE` |
+
+`prisma generate` loads `prisma7.config.ts`, which reads `DATABASE_URL`. Generation does not open a connection and does not migrate. `npm run build` therefore needs the variable to be present, including on Railway.
+
+Copy placeholders from `.env.example`. Real values stay in `.env` locally and in the Railway service variables.
+
+## GitHub
+
+The Nest CLI created a Git repository with no commits. From PowerShell, after reviewing `git status`:
+
+```powershell
+git add .
+git status
+git commit -m "Add the NestJS and Prisma foundation for Pacificvido."
+git branch -M main
+git remote add origin https://github.com/<USER>/<REPO>.git
+git push -u origin main
+```
+
+Replace `<USER>` and `<REPO>`. Create the empty GitHub repository first. Do not force-push.
+
+## Railway
+
+These steps are for you to run in the Railway dashboard. Nothing here has been deployed.
+
+1. Push the repository to GitHub.
+2. In [Railway](https://railway.com/new), create a project and choose **Deploy from GitHub repo**. Select this repository. Railway uses Railpack because `railway.json` sets `"builder": "RAILPACK"`.
+3. In the project canvas, choose **Create** → **Database** → **PostgreSQL**. Wait until the database is available.
+4. Open the API service → **Variables**. Add a variable reference to the private database URL:
+   - Name: `DATABASE_URL`
+   - Value: `${{Postgres.DATABASE_URL}}`
+   Use the variable reference Railway shows for your Postgres service (the service name may differ). Prefer this private URL. Do not paste the public URL into Git.
+5. Add `NODE_ENV=production`. Railway also sets `NODE_ENV` at runtime; set it explicitly so validation is obvious. Railway sets `PORT` itself. Do not hardcode the port.
+6. Confirm the service settings match `railway.json`:
+   - Build command: `npm run build` (`prisma generate && nest build`)
+   - Start command: `npm run start:prod`
+   - Healthcheck path: `/api/health`
+7. Deploy the API once the variables exist. The first boot can serve `/api/health` before the baseline migration is applied. `/api/health/db` returns 503 until the database accepts connections.
+8. Apply migrations only when you decide to change that database. In the API service, set the **pre-deploy command** to:
+
+```text
+npm run prisma:migrate:deploy
+```
+
+`railway.json` deliberately omits `preDeployCommand`, so a deploy does not migrate production until you add that command. Pre-deploy runs inside the private network and can reach `postgres.railway.internal`. Keep Prisma in production `dependencies` so the CLI is still in the image after Railpack prunes devDependencies.
+
+Do not put `prisma migrate deploy` in the build command. The private database host is not available while the image is building. Do not use `prisma db push`.
+
+After you add the pre-deploy command, redeploy and check the pre-deploy logs. Then open `/api/health/db`. A successful check looks like `{"status":"ok","database":"up"}`.
+
+## Project layout
+
+```text
+prisma/schema.prisma
+prisma/migrations/
+prisma7.config.ts
+src/main.ts
+src/app.module.ts
+src/common/
+src/config/
+src/database/
+src/modules/health/
+test/
+railway.json
+```
+
+`src/generated/prisma` appears only after `prisma generate`.
