@@ -1,11 +1,430 @@
-// Application models are added later. This schema only configures the client.
+// MVP schema from docs/database-design.md.
+// CHECK constraints, triggers, and three composite foreign keys are not
+// representable here. They are added later by a SQL migration.
 
 generator client {
-  provider     = "prisma-client"
-  output       = "../src/generated/prisma"
-  moduleFormat = "esm"
+  provider        = "prisma-client"
+  output          = "../src/generated/prisma"
+  moduleFormat    = "esm"
+  previewFeatures = ["partialIndexes"]
 }
 
 datasource db {
   provider = "postgresql"
+}
+
+enum GlobalRole {
+  USER
+  MODERATOR
+  SUPER_ADMIN
+
+  @@map("global_role")
+}
+
+enum VideoVisibility {
+  PRIVATE
+  UNLISTED
+  PUBLIC
+
+  @@map("video_visibility")
+}
+
+enum VideoProcessingStatus {
+  UPLOADING
+  PROCESSING
+  READY
+  FAILED
+
+  @@map("video_processing_status")
+}
+
+enum VideoModerationStatus {
+  CLEAR
+  HIDDEN_FROM_FEED
+  PLAYBACK_BLOCKED
+
+  @@map("video_moderation_status")
+}
+
+enum VideoFileKind {
+  ORIGINAL
+  RENDITION
+  THUMBNAIL
+  POSTER
+
+  @@map("video_file_kind")
+}
+
+enum RoomMemberRole {
+  VIEWER
+  EDITOR
+
+  @@map("room_member_role")
+}
+
+enum InvitationStatus {
+  PENDING
+  ACCEPTED
+  REVOKED
+  EXPIRED
+
+  @@map("invitation_status")
+}
+
+enum AuthTokenType {
+  EMAIL_VERIFICATION
+  PASSWORD_RESET
+  REFRESH
+
+  @@map("auth_token_type")
+}
+
+enum PlaylistVisibility {
+  PRIVATE
+  UNLISTED
+  PUBLIC
+
+  @@map("playlist_visibility")
+}
+
+enum ModerationAction {
+  HIDE_FROM_FEED
+  RESTORE_TO_FEED
+  BLOCK_PLAYBACK
+  UNBLOCK_PLAYBACK
+
+  @@map("moderation_action")
+}
+
+model User {
+  id               String     @id @default(uuid()) @db.Uuid
+  email            String     @unique(map: "users_email_key")
+  emailVerifiedAt  DateTime?  @map("email_verified_at") @db.Timestamptz(6)
+  passwordHash     String     @map("password_hash")
+  displayName      String     @map("display_name")
+  globalRole       GlobalRole @default(USER) @map("global_role")
+  disabledAt       DateTime?  @map("disabled_at") @db.Timestamptz(6)
+  avatarBucket     String?    @map("avatar_bucket")
+  avatarStorageKey String?    @map("avatar_storage_key")
+  avatarMimeType   String?    @map("avatar_mime_type")
+  avatarByteSize   BigInt?    @map("avatar_byte_size") @db.BigInt
+  createdAt        DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime   @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  authTokens          AuthToken[]
+  videos              Video[]
+  rooms               Room[]
+  roomMemberships     RoomMember[]
+  invitationsSent     RoomInvitation[]        @relation("RoomInvitationInvitedBy")
+  invitationsAccepted RoomInvitation[]        @relation("RoomInvitationAcceptedBy")
+  addedRoomVideos     RoomVideo[]
+  createdRestrictions RoomVideoRestriction[]
+  playlists           Playlist[]
+  addedPlaylistVideos PlaylistVideo[]
+  comments            VideoComment[]          @relation("VideoCommentAuthor")
+  hiddenComments      VideoComment[]          @relation("VideoCommentHiddenBy")
+  bookmarks           VideoBookmark[]
+  likes               VideoLike[]
+  views               VideoView[]
+  moderationActions   VideoModerationAction[]
+
+  @@map("users")
+}
+
+model AuthToken {
+  id        String        @id @default(uuid()) @db.Uuid
+  userId    String        @map("user_id") @db.Uuid
+  tokenHash String        @unique(map: "auth_tokens_token_hash_key") @map("token_hash")
+  tokenType AuthTokenType @map("token_type")
+  familyId  String?       @map("family_id") @db.Uuid
+  expiresAt DateTime      @map("expires_at") @db.Timestamptz(6)
+  usedAt    DateTime?     @map("used_at") @db.Timestamptz(6)
+  revokedAt DateTime?     @map("revoked_at") @db.Timestamptz(6)
+  createdAt DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: Restrict)
+
+  @@unique([familyId], map: "auth_tokens_one_active_refresh_key", where: raw("token_type = 'REFRESH' AND used_at IS NULL AND revoked_at IS NULL"))
+  @@index([userId, tokenType], map: "auth_tokens_user_id_token_type_idx")
+  @@index([familyId, createdAt], map: "auth_tokens_refresh_family_idx", where: raw("token_type = 'REFRESH'"))
+  @@map("auth_tokens")
+}
+
+model Video {
+  id               String                @id @default(uuid()) @db.Uuid
+  ownerId          String                @map("owner_id") @db.Uuid
+  title            String
+  description      String                @default("")
+  visibility       VideoVisibility       @default(PRIVATE)
+  processingStatus VideoProcessingStatus @default(UPLOADING) @map("processing_status")
+  moderationStatus VideoModerationStatus @default(CLEAR) @map("moderation_status")
+  listedInFeed     Boolean               @default(false) @map("listed_in_feed")
+  commentsEnabled  Boolean               @default(true) @map("comments_enabled")
+  publishedAt      DateTime?             @map("published_at") @db.Timestamptz(6)
+  viewCount        BigInt                @default(0) @map("view_count") @db.BigInt
+  deletedAt        DateTime?             @map("deleted_at") @db.Timestamptz(6)
+  createdAt        DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime              @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  owner             User                    @relation(fields: [ownerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  files             VideoFile[]
+  roomVideos        RoomVideo[]
+  playlistVideos    PlaylistVideo[]
+  comments          VideoComment[]
+  bookmarks         VideoBookmark[]
+  likes             VideoLike[]
+  views             VideoView[]
+  moderationActions VideoModerationAction[]
+
+  @@index([ownerId], map: "videos_owner_id_idx")
+  @@index([publishedAt, createdAt, id], map: "videos_public_feed_idx", where: raw("visibility = 'PUBLIC' AND processing_status = 'READY' AND listed_in_feed = true AND moderation_status = 'CLEAR' AND deleted_at IS NULL"))
+  @@index([deletedAt], map: "videos_deleted_idx", where: raw("deleted_at IS NOT NULL"))
+  @@map("videos")
+}
+
+model VideoFile {
+  id         String        @id @default(uuid()) @db.Uuid
+  videoId    String        @map("video_id") @db.Uuid
+  kind       VideoFileKind
+  bucket     String
+  storageKey String        @map("storage_key")
+  byteSize   BigInt        @map("byte_size") @db.BigInt
+  mimeType   String        @map("mime_type")
+  widthPx    Int?          @map("width_px")
+  heightPx   Int?          @map("height_px")
+  codec      String?
+  durationMs Int?          @map("duration_ms")
+  createdAt  DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  video Video @relation(fields: [videoId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@unique([bucket, storageKey], map: "video_files_bucket_storage_key_key")
+  @@unique([videoId], map: "video_files_one_original_key", where: raw("kind = 'ORIGINAL'"))
+  @@unique([videoId], map: "video_files_one_thumbnail_key", where: raw("kind = 'THUMBNAIL'"))
+  @@unique([videoId], map: "video_files_one_poster_key", where: raw("kind = 'POSTER'"))
+  @@index([videoId, kind], map: "video_files_video_id_kind_idx")
+  @@map("video_files")
+}
+
+model Room {
+  id          String   @id @default(uuid()) @db.Uuid
+  ownerId     String   @map("owner_id") @db.Uuid
+  title       String
+  description String   @default("")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  owner       User             @relation(fields: [ownerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  members     RoomMember[]
+  invitations RoomInvitation[]
+  roomVideos  RoomVideo[]
+  playlists   Playlist[]
+
+  @@index([ownerId], map: "rooms_owner_id_idx")
+  @@map("rooms")
+}
+
+model RoomMember {
+  id        String         @id @default(uuid()) @db.Uuid
+  roomId    String         @map("room_id") @db.Uuid
+  userId    String         @map("user_id") @db.Uuid
+  role      RoomMemberRole
+  createdAt DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  room Room @relation(fields: [roomId], references: [id], onDelete: Cascade, onUpdate: Restrict)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: Restrict)
+
+  @@unique([roomId, userId], map: "room_members_room_id_user_id_key")
+  @@index([userId], map: "room_members_user_id_idx")
+  @@map("room_members")
+}
+
+model RoomInvitation {
+  id           String           @id @default(uuid()) @db.Uuid
+  roomId       String           @map("room_id") @db.Uuid
+  email        String
+  invitedById  String           @map("invited_by_id") @db.Uuid
+  grantedRole  RoomMemberRole   @default(VIEWER) @map("granted_role")
+  status       InvitationStatus @default(PENDING)
+  tokenHash    String           @unique(map: "room_invitations_token_hash_key") @map("token_hash")
+  expiresAt    DateTime         @map("expires_at") @db.Timestamptz(6)
+  acceptedAt   DateTime?        @map("accepted_at") @db.Timestamptz(6)
+  acceptedById String?          @map("accepted_by_id") @db.Uuid
+  revokedAt    DateTime?        @map("revoked_at") @db.Timestamptz(6)
+  createdAt    DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  room       Room  @relation(fields: [roomId], references: [id], onDelete: Cascade, onUpdate: Restrict)
+  invitedBy  User  @relation("RoomInvitationInvitedBy", fields: [invitedById], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  acceptedBy User? @relation("RoomInvitationAcceptedBy", fields: [acceptedById], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@unique([roomId, email], map: "room_invitations_one_pending_key", where: raw("status = 'PENDING'"))
+  @@index([roomId], map: "room_invitations_room_id_idx")
+  @@index([email], map: "room_invitations_email_idx")
+  @@index([invitedById], map: "room_invitations_invited_by_id_idx")
+  @@index([acceptedById], map: "room_invitations_accepted_by_id_idx")
+  @@map("room_invitations")
+}
+
+model RoomVideo {
+  id        String   @id @default(uuid()) @db.Uuid
+  roomId    String   @map("room_id") @db.Uuid
+  videoId   String   @map("video_id") @db.Uuid
+  addedById String   @map("added_by_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  room    Room  @relation(fields: [roomId], references: [id], onDelete: Cascade, onUpdate: Restrict)
+  video   Video @relation(fields: [videoId], references: [id], onDelete: Cascade, onUpdate: Restrict)
+  addedBy User  @relation(fields: [addedById], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@unique([roomId, videoId], map: "room_videos_room_id_video_id_key")
+  @@index([videoId], map: "room_videos_video_id_idx")
+  @@index([addedById], map: "room_videos_added_by_id_idx")
+  @@map("room_videos")
+}
+
+/// Deny-list only. roomId, videoId, and userId are scalar columns.
+/// Composite FKs to room_members and room_videos are added in SQL.
+model RoomVideoRestriction {
+  id          String   @id @default(uuid()) @db.Uuid
+  roomId      String   @map("room_id") @db.Uuid
+  videoId     String   @map("video_id") @db.Uuid
+  userId      String   @map("user_id") @db.Uuid
+  createdById String   @map("created_by_id") @db.Uuid
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  createdBy User @relation(fields: [createdById], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@unique([roomId, videoId, userId], map: "room_video_restrictions_triple_key")
+  @@index([createdById], map: "room_video_restrictions_created_by_id_idx")
+  @@map("room_video_restrictions")
+}
+
+model Playlist {
+  id          String             @id @default(uuid()) @db.Uuid
+  ownerId     String             @map("owner_id") @db.Uuid
+  roomId      String?            @map("room_id") @db.Uuid
+  title       String
+  description String             @default("")
+  visibility  PlaylistVisibility @default(PRIVATE)
+  createdAt   DateTime           @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime           @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  owner User            @relation(fields: [ownerId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  room  Room?           @relation(fields: [roomId], references: [id], onDelete: Cascade, onUpdate: Restrict)
+  items PlaylistVideo[]
+
+  @@index([ownerId], map: "playlists_owner_id_idx")
+  @@index([roomId], map: "playlists_room_id_idx")
+  @@map("playlists")
+}
+
+model PlaylistVideo {
+  id         String   @id @default(uuid()) @db.Uuid
+  playlistId String   @map("playlist_id") @db.Uuid
+  videoId    String   @map("video_id") @db.Uuid
+  position   Int
+  addedById  String   @map("added_by_id") @db.Uuid
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  playlist Playlist @relation(fields: [playlistId], references: [id], onDelete: Cascade, onUpdate: Restrict)
+  video    Video    @relation(fields: [videoId], references: [id], onDelete: Cascade, onUpdate: Restrict)
+  addedBy  User     @relation(fields: [addedById], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@unique([playlistId, videoId], map: "playlist_videos_playlist_id_video_id_key")
+  @@index([playlistId, position], map: "playlist_videos_playlist_id_position_idx")
+  @@index([videoId], map: "playlist_videos_video_id_idx")
+  @@index([addedById], map: "playlist_videos_added_by_id_idx")
+  @@map("playlist_videos")
+}
+
+/// parentId links a reply to its parent. The same-video guarantee is the
+/// later composite FK video_comments_parent_video_fk, not a second Prisma relation.
+model VideoComment {
+  id              String    @id @default(uuid()) @db.Uuid
+  videoId         String    @map("video_id") @db.Uuid
+  authorId        String    @map("author_id") @db.Uuid
+  parentId        String?   @map("parent_id") @db.Uuid
+  body            String
+  timecodeSeconds Int?      @map("timecode_seconds")
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  deletedAt       DateTime? @map("deleted_at") @db.Timestamptz(6)
+  hiddenAt        DateTime? @map("hidden_at") @db.Timestamptz(6)
+  hiddenById      String?   @map("hidden_by_id") @db.Uuid
+
+  video    Video          @relation(fields: [videoId], references: [id], onDelete: Cascade, onUpdate: Restrict)
+  author   User           @relation("VideoCommentAuthor", fields: [authorId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  parent   VideoComment?  @relation("VideoCommentReplies", fields: [parentId], references: [id], onDelete: Cascade, onUpdate: Restrict)
+  replies  VideoComment[] @relation("VideoCommentReplies")
+  hiddenBy User?          @relation("VideoCommentHiddenBy", fields: [hiddenById], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@unique([id, videoId], map: "video_comments_id_video_id_key")
+  @@index([videoId, createdAt], map: "video_comments_video_id_created_at_idx")
+  @@index([videoId, createdAt], map: "video_comments_visible_idx", where: raw("deleted_at IS NULL AND hidden_at IS NULL"))
+  @@index([parentId], map: "video_comments_parent_id_idx")
+  @@index([authorId], map: "video_comments_author_id_idx")
+  @@index([hiddenById], map: "video_comments_hidden_by_id_idx")
+  @@map("video_comments")
+}
+
+model VideoBookmark {
+  id              String   @id @default(uuid()) @db.Uuid
+  userId          String   @map("user_id") @db.Uuid
+  videoId         String   @map("video_id") @db.Uuid
+  timecodeSeconds Int      @map("timecode_seconds")
+  note            String?
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: Restrict)
+  video Video @relation(fields: [videoId], references: [id], onDelete: Cascade, onUpdate: Restrict)
+
+  @@index([userId, createdAt], map: "video_bookmarks_user_id_created_at_idx")
+  @@index([userId, videoId], map: "video_bookmarks_user_id_video_id_idx")
+  @@map("video_bookmarks")
+}
+
+model VideoLike {
+  userId    String   @map("user_id") @db.Uuid
+  videoId   String   @map("video_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: Restrict)
+  video Video @relation(fields: [videoId], references: [id], onDelete: Cascade, onUpdate: Restrict)
+
+  @@id([userId, videoId])
+  @@index([videoId], map: "video_likes_video_id_idx")
+  @@map("video_likes")
+}
+
+model VideoView {
+  id        String   @id @default(uuid()) @db.Uuid
+  videoId   String   @map("video_id") @db.Uuid
+  userId    String?  @map("user_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  video Video @relation(fields: [videoId], references: [id], onDelete: Cascade, onUpdate: Restrict)
+  user  User? @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@index([videoId, createdAt], map: "video_views_video_id_created_at_idx")
+  @@index([userId, videoId, createdAt], map: "video_views_user_id_video_id_created_at_idx")
+  @@map("video_views")
+}
+
+model VideoModerationAction {
+  id         String                @id @default(uuid()) @db.Uuid
+  videoId    String                @map("video_id") @db.Uuid
+  actorId    String                @map("actor_id") @db.Uuid
+  action     ModerationAction
+  fromStatus VideoModerationStatus @map("from_status")
+  toStatus   VideoModerationStatus @map("to_status")
+  reason     String?
+  createdAt  DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  video Video @relation(fields: [videoId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  actor User  @relation(fields: [actorId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@index([videoId, createdAt], map: "video_moderation_actions_video_id_created_at_idx")
+  @@index([actorId, createdAt], map: "video_moderation_actions_actor_id_created_at_idx")
+  @@map("video_moderation_actions")
 }
