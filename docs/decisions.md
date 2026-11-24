@@ -99,6 +99,18 @@ Consumption runs in one transaction. The handler locks the user row, then the to
 
 The in-memory test double queues those lock keys inside one process. A passing test shows the handler's re-check. It does not execute PostgreSQL row locks or `auth_tokens_type_shape_chk`. A future integration test against PostgreSQL still has to show that two concurrent resets consume the row once and that two concurrent forgot-password requests insert one token.
 
+## A signed-in user can rename their profile and replace their password
+
+`PATCH /api/users/me` requires the existing `JwtAuthGuard`. The only accepted field is `displayName`, trimmed to 1–60 characters. The user id is the `sub` of the access token that the guard already checked against a live refresh row. The handler locks that user row, reads it again, and updates `display_name` only when the account is still enabled. Prisma `@updatedAt` sets `updated_at`. The response is the same public profile as `GET /api/auth/me`, including `avatar: null`. Avatar columns, `password_hash`, `global_role`, email, and `disabled_at` are not accepted and are not returned. There is no route that updates a user by an id taken from the client.
+
+`POST /api/auth/change-password` uses the same guard. It checks the current password with `PasswordService`, then the AUTH-001 policy, and refuses a new password that matches the current one. The Argon2id hash is computed before a transaction. Inside the transaction the handler locks the user row and writes the new hash only when `password_hash` is still the value that was verified. A concurrent change is HTTP 409 and does not overwrite the newer hash. The same transaction sets `revoked_at` on every refresh row that does not already have it, and `used_at` on unused `PASSWORD_RESET` rows. `revoked_at` stays empty on password-reset rows because `auth_tokens_type_shape_chk` requires that. A database error rolls the transaction back and returns HTTP 500 with a fixed message. The response is `{ "message": "Password changed successfully. Please sign in again." }`. The refresh cookie is cleared with the same attributes as logout. No new access token or refresh cookie is issued.
+
+Attempts are limited to 5 per 15 minutes per authenticated user id in `AuthRateLimitService`. The bucket is that user id. The handler does not read `X-Forwarded-For`. An IP bucket would be the Railway proxy for every caller, so one shared address would throttle unrelated accounts together. The limiter is process-local, resets on restart, and is not shared across replicas. A wrong current password is HTTP 400 `Current password is incorrect.`
+
+The in-memory test double queues the user-row lock in one process and records `updatedAt` where Prisma `@updatedAt` would. A passing test shows the re-check and the rollback. It does not execute PostgreSQL `FOR UPDATE`. A future integration test against PostgreSQL still has to show that two concurrent password changes leave one hash and that `updated_at` moves.
+
+CORS allows `PATCH` so a browser storefront can call the profile route. `trust proxy` stays off.
+
 ## NestJS Observe is not part of this foundation
 
 The CLI prompt can add Observe. This repository does not: the link step was not completed, and the service is outside the requested stack.

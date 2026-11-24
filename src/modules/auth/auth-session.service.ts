@@ -10,7 +10,12 @@ import {
 } from '@nestjs/common';
 import type { GlobalRole } from '../../generated/prisma/client.js';
 import { PrismaService } from '../../database/prisma.service.js';
-import { toGlobalRole, type AuthenticatedUser } from './authenticated-user.js';
+import {
+  toGlobalRole,
+  toPublicUserProfile,
+  type AuthenticatedUser,
+  type PublicUserProfile,
+} from './authenticated-user.js';
 import {
   isValidNormalizedEmail,
   isValidPassword,
@@ -53,9 +58,7 @@ export interface LoginResponse {
   user: LoginUser;
 }
 
-export interface MeResponse extends LoginUser {
-  avatar: null;
-}
+export type MeResponse = PublicUserProfile;
 
 export interface SessionResult {
   response: LoginResponse;
@@ -190,14 +193,7 @@ export class AuthSessionService {
   }
 
   toProfile(user: AuthenticatedUser): MeResponse {
-    return {
-      id: user.id,
-      email: user.email,
-      displayName: user.displayName,
-      globalRole: user.globalRole,
-      emailVerified: user.emailVerified,
-      avatar: null,
-    };
+    return toPublicUserProfile(user);
   }
 
   private assertWithinRateLimit(

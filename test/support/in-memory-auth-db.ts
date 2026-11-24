@@ -9,6 +9,7 @@ export interface StoredUser {
   globalRole: string;
   emailVerifiedAt: Date | null;
   disabledAt: Date | null;
+  updatedAt?: Date;
 }
 
 export interface StoredToken {
@@ -36,6 +37,7 @@ interface UserUpdateData {
   emailVerifiedAt?: Date | null;
   disabledAt?: Date | null;
   passwordHash?: string;
+  displayName?: string;
 }
 
 interface TokenCreateData {
@@ -120,6 +122,7 @@ export class InMemoryAuthDatabase {
   readonly lockKeys: string[] = [];
   failNextTokenInsert = false;
   failNextTokenUpdate = false;
+  failNextTokenUpdateMany = false;
   failNextTokenWithHashConflict = false;
   failNextUserUpdate = false;
   private readonly reservedEmails = new Set<string>();
@@ -296,6 +299,10 @@ export class InMemoryAuthDatabase {
           where: TokenWhere;
           data: TokenUpdateData;
         }) => {
+          if (this.failNextTokenUpdateMany) {
+            this.failNextTokenUpdateMany = false;
+            throw new Error('token update failed');
+          }
           let count = 0;
           for (const token of this.visibleTokens(overlay)) {
             if (!tokenMatches(token, args.where)) {
@@ -478,11 +485,15 @@ function emptyOverlay(): Overlay {
 }
 
 function cloneUser(user: StoredUser): StoredUser {
-  return {
+  const cloned: StoredUser = {
     ...user,
     emailVerifiedAt: cloneDate(user.emailVerifiedAt),
     disabledAt: cloneDate(user.disabledAt),
   };
+  if (user.updatedAt !== undefined) {
+    cloned.updatedAt = new Date(user.updatedAt.getTime());
+  }
+  return cloned;
 }
 
 function cloneToken(token: StoredToken): StoredToken {
@@ -512,6 +523,9 @@ function applyUserUpdate(user: StoredUser, data: UserUpdateData): StoredUser {
         : cloneDate(data.disabledAt),
     passwordHash:
       data.passwordHash === undefined ? user.passwordHash : data.passwordHash,
+    displayName:
+      data.displayName === undefined ? user.displayName : data.displayName,
+    updatedAt: new Date(),
   };
 }
 

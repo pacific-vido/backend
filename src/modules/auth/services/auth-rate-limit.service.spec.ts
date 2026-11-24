@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  CHANGE_PASSWORD_MAX_ATTEMPTS,
+  CHANGE_PASSWORD_WINDOW_MS,
   LOGIN_MAX_ATTEMPTS,
   LOGIN_WINDOW_MS,
   REFRESH_MAX_ATTEMPTS,
@@ -40,5 +42,21 @@ describe('AuthRateLimitService', () => {
         new Date(start.getTime() + REFRESH_WINDOW_MS),
       ),
     ).toBe(true);
+  });
+
+  it('limits password changes per user id and leaves login on its own budget', () => {
+    const limiter = new AuthRateLimitService();
+    const userId = '11111111-1111-4111-8111-111111111111';
+    const otherUserId = '22222222-2222-4222-8222-222222222222';
+
+    for (let attempt = 0; attempt < CHANGE_PASSWORD_MAX_ATTEMPTS; attempt += 1) {
+      expect(limiter.tryConsume('change-password', userId, start)).toBe(true);
+    }
+    expect(limiter.tryConsume('change-password', userId, start)).toBe(false);
+    expect(limiter.tryConsume('change-password', otherUserId, start)).toBe(true);
+    expect(limiter.tryConsume('login', userId, start)).toBe(true);
+
+    const afterWindow = new Date(start.getTime() + CHANGE_PASSWORD_WINDOW_MS);
+    expect(limiter.tryConsume('change-password', userId, afterWindow)).toBe(true);
   });
 });

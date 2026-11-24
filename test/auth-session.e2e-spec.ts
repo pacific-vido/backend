@@ -397,7 +397,11 @@ describe('auth sessions (e2e)', () => {
       .send({ email: user.email, password: PASSWORD })
       .expect(200);
     const accessToken = loggedIn.body.accessToken as string;
-    const tampered = `${accessToken.slice(0, -1)}${accessToken.endsWith('a') ? 'b' : 'a'}`;
+    // The last base64url character can hold only padding bits, so flip the first
+    // character of the signature, which always changes the verified bytes.
+    const signature = accessToken.split('.')[2] ?? '';
+    const flipped = signature.startsWith('A') ? 'B' : 'A';
+    const tampered = `${accessToken.slice(0, -signature.length)}${flipped}${signature.slice(1)}`;
     const expired = await app.get(JwtAccessService).sign(
       user.id,
       database.tokens[0]?.familyId ?? randomUUID(),

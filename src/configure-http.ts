@@ -7,7 +7,7 @@ export function configureHttp(app: INestApplication): void {
   app.enableCors({
     origin: allowedFrontendOrigin(frontendUrl),
     credentials: true,
-    methods: ['GET', 'HEAD', 'POST', 'OPTIONS'],
+    methods: ['GET', 'HEAD', 'POST', 'PATCH', 'OPTIONS'],
     allowedHeaders: ['Authorization', 'Content-Type'],
   });
 }

@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { EmailModule } from '../email/email.module.js';
 import { AuthController } from './auth.controller.js';
 import { AuthService } from './auth.service.js';
+import { ChangePasswordService } from './change-password.service.js';
 import { AuthSessionService } from './auth-session.service.js';
 import { JwtAuthGuard } from './guards/jwt-auth.guard.js';
 import { RefreshOriginGuard } from './guards/refresh-origin.guard.js';
@@ -21,6 +22,7 @@ import { ResendRateLimitService } from './services/resend-rate-limit.service.js'
   providers: [
     AuthService,
     AuthSessionService,
+    ChangePasswordService,
     PasswordService,
     EmailVerificationTokenService,
     ResendRateLimitService,
@@ -33,6 +35,12 @@ import { ResendRateLimitService } from './services/resend-rate-limit.service.js'
     JwtAuthGuard,
     RefreshOriginGuard,
   ],
-  exports: [PasswordService, EmailVerificationTokenService, JwtAuthGuard],
+  exports: [
+    PasswordService,
+    EmailVerificationTokenService,
+    JwtAccessService,
+    RefreshSessionService,
+    JwtAuthGuard,
+  ],
 })
 export class AuthModule {}

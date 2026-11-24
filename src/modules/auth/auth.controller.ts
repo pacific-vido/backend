@@ -12,6 +12,8 @@ import {
 import { ConfigService } from '@nestjs/config';
 import type { Request, Response } from 'express';
 import { AuthService } from './auth.service.js';
+import { ChangePasswordService } from './change-password.service.js';
+import type { ChangePasswordResponse } from './change-password.service.js';
 import type {
   EmailVerifiedResponse,
   RegistrationResponse,
@@ -28,6 +30,7 @@ import { LOGGED_OUT_MESSAGE } from './auth-session.service.js';
 import type { AuthenticatedUser } from './authenticated-user.js';
 import { clientAddress } from './client-address.js';
 import { CurrentUser } from './decorators/current-user.decorator.js';
+import { ChangePasswordDto } from './dto/change-password.dto.js';
 import { ForgotPasswordDto } from './dto/forgot-password.dto.js';
 import { LoginDto } from './dto/login.dto.js';
 import { RegisterDto } from './dto/register.dto.js';
@@ -48,6 +51,7 @@ export class AuthController {
     private readonly authService: AuthService,
     private readonly authSession: AuthSessionService,
     private readonly passwordReset: PasswordResetService,
+    private readonly changePasswordService: ChangePasswordService,
     private readonly configService: ConfigService,
   ) {}
 
@@ -136,6 +140,24 @@ export class AuthController {
   @HttpCode(HttpStatus.OK)
   resetPassword(@Body() dto: ResetPasswordDto): Promise<PasswordResetResponse> {
     return this.passwordReset.resetPassword(dto.token, dto.newPassword);
+  }
+
+  @Post('change-password')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(JwtAuthGuard)
+  async changePassword(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: ChangePasswordDto,
+    @Res({ passthrough: true }) response: Response,
+  ): Promise<ChangePasswordResponse> {
+    response.setHeader('Cache-Control', 'no-store');
+    const result = await this.changePasswordService.changePassword(
+      user.id,
+      dto.currentPassword,
+      dto.newPassword,
+    );
+    clearRefreshCookie(response, this.nodeEnv());
+    return result;
   }
 
   @Get('me')
