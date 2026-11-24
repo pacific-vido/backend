@@ -2,10 +2,47 @@ const NODE_ENVS = ['development', 'test', 'production'] as const;
 
 export type NodeEnv = (typeof NODE_ENVS)[number];
 
+export const LOG_EMAIL_PROVIDER = 'log';
+export const GMAIL_EMAIL_PROVIDER = 'gmail';
+
+export const GMAIL_SMTP_HOSTS = [
+  'smtp.gmail.com',
+  'smtp.googlemail.com',
+] as const;
+
+export const GMAIL_SMTP_PORTS = [465, 587] as const;
+
+// `log` does not send mail and is rejected in production.
+// `gmail` sends through SMTP. Register another provider here and in createEmailService.
+const SUPPORTED_EMAIL_PROVIDERS = [
+  LOG_EMAIL_PROVIDER,
+  GMAIL_EMAIL_PROVIDER,
+] as const;
+
 export interface EnvironmentVariables {
   NODE_ENV: NodeEnv;
   PORT: number;
   DATABASE_URL: string;
+  FRONTEND_URL: string;
+  EMAIL_FROM: string;
+  EMAIL_PROVIDER: string;
+  SMTP_HOST?: string;
+  SMTP_PORT?: number;
+  SMTP_USER?: string;
+  SMTP_PASSWORD?: string;
+  JWT_SECRET: string;
+}
+
+interface MailboxHeader {
+  address: string;
+  formatted: string;
+}
+
+interface GmailSmtpSettings {
+  SMTP_HOST: string;
+  SMTP_PORT: number;
+  SMTP_USER: string;
+  SMTP_PASSWORD: string;
 }
 
 function isNodeEnv(value: unknown): value is NodeEnv {
@@ -39,13 +76,288 @@ export function validateEnv(
     errors.push('DATABASE_URL must be a PostgreSQL connection URL');
   }
 
+  const frontendUrl = parseFrontendUrl(config.FRONTEND_URL);
+  if (frontendUrl === undefined) {
+    errors.push('FRONTEND_URL must be an absolute http(s) URL');
+  } else if (
+    config.NODE_ENV === 'production' &&
+    frontendUrl.protocol !== 'https:'
+  ) {
+    errors.push('FRONTEND_URL must use https in production');
+  }
+
+  const emailFrom = parseMailboxHeader(config.EMAIL_FROM);
+  if (!emailFrom) {
+    errors.push(
+      'EMAIL_FROM must be an email address or a display name and address',
+    );
+  }
+
+  const providerSupported =
+    typeof config.EMAIL_PROVIDER === 'string' &&
+    SUPPORTED_EMAIL_PROVIDERS.some(
+      (provider) => provider === config.EMAIL_PROVIDER,
+    );
+  if (!providerSupported) {
+    errors.push('EMAIL_PROVIDER is not supported');
+  } else if (
+    config.NODE_ENV === 'production' &&
+    config.EMAIL_PROVIDER === LOG_EMAIL_PROVIDER
+  ) {
+    errors.push('EMAIL_PROVIDER=log is not allowed in production');
+  }
+
+  const smtp =
+    config.EMAIL_PROVIDER === GMAIL_EMAIL_PROVIDER
+      ? readGmailSmtp(config, errors)
+      : undefined;
+
+  const jwtSecret = readJwtSecret(config.JWT_SECRET, errors);
+
   if (errors.length > 0) {
     throw new Error(`Invalid environment: ${errors.join('; ')}`);
   }
 
-  return {
+  const variables: EnvironmentVariables = {
     NODE_ENV: config.NODE_ENV as NodeEnv,
     PORT: port,
     DATABASE_URL: config.DATABASE_URL as string,
+    FRONTEND_URL: normalizeFrontendUrl(frontendUrl as URL),
+    EMAIL_FROM: (emailFrom as MailboxHeader).formatted,
+    EMAIL_PROVIDER: config.EMAIL_PROVIDER as string,
+    JWT_SECRET: jwtSecret as string,
   };
+  if (smtp === undefined) {
+    return variables;
+  }
+  return {
+    ...variables,
+    SMTP_HOST: smtp.SMTP_HOST,
+    SMTP_PORT: smtp.SMTP_PORT,
+    SMTP_USER: smtp.SMTP_USER,
+    SMTP_PASSWORD: smtp.SMTP_PASSWORD,
+  };
+}
+
+export function mailboxMatches(from: string, account: string): boolean {
+  const parsedFrom = parseMailboxHeader(from);
+  const parsedAccount = parseMailboxHeader(account);
+  if (!parsedFrom || !parsedAccount) {
+    return false;
+  }
+  return (
+    parsedFrom.address.toLowerCase() === parsedAccount.address.toLowerCase()
+  );
+}
+
+function readGmailSmtp(
+  config: Record<string, unknown>,
+  errors: string[],
+): GmailSmtpSettings | undefined {
+  const host = readSmtpHost(config.SMTP_HOST, errors);
+  const smtpPort = readSmtpPort(config.SMTP_PORT, errors);
+  const user = readSmtpUser(config.SMTP_USER, errors);
+  const password = readSmtpPassword(config.SMTP_PASSWORD, errors);
+  if (
+    host === undefined ||
+    smtpPort === undefined ||
+    user === undefined ||
+    password === undefined
+  ) {
+    return undefined;
+  }
+  return {
+    SMTP_HOST: host,
+    SMTP_PORT: smtpPort,
+    SMTP_USER: user,
+    SMTP_PASSWORD: password,
+  };
+}
+
+function readSmtpHost(value: unknown, errors: string[]): string | undefined {
+  if (typeof value !== 'string' || value.trim().length === 0) {
+    errors.push('SMTP_HOST is required when EMAIL_PROVIDER=gmail');
+    return undefined;
+  }
+  const host = value.trim().toLowerCase();
+  if (!GMAIL_SMTP_HOSTS.some((allowed) => allowed === host)) {
+    errors.push(
+      'SMTP_HOST must be smtp.gmail.com or smtp.googlemail.com when EMAIL_PROVIDER=gmail',
+    );
+    return undefined;
+  }
+  return host;
+}
+
+function readSmtpPort(value: unknown, errors: string[]): number | undefined {
+  if (typeof value !== 'string' && typeof value !== 'number') {
+    errors.push('SMTP_PORT must be an integer from 1 to 65535');
+    return undefined;
+  }
+  const raw = typeof value === 'number' ? String(value) : value.trim();
+  if (!/^\d+$/.test(raw)) {
+    errors.push('SMTP_PORT must be an integer from 1 to 65535');
+    return undefined;
+  }
+  const smtpPort = Number(raw);
+  if (!Number.isInteger(smtpPort) || smtpPort < 1 || smtpPort > 65535) {
+    errors.push('SMTP_PORT must be an integer from 1 to 65535');
+    return undefined;
+  }
+  if (!GMAIL_SMTP_PORTS.some((allowed) => allowed === smtpPort)) {
+    errors.push('SMTP_PORT must be 465 or 587 when EMAIL_PROVIDER=gmail');
+    return undefined;
+  }
+  return smtpPort;
+}
+
+function readSmtpUser(value: unknown, errors: string[]): string | undefined {
+  if (typeof value !== 'string' || value.trim().length === 0) {
+    errors.push('SMTP_USER is required when EMAIL_PROVIDER=gmail');
+    return undefined;
+  }
+  const user = value.trim();
+  if (!isEmailAddress(user)) {
+    errors.push('SMTP_USER must be an email address');
+    return undefined;
+  }
+  return user;
+}
+
+const JWT_SECRET_PLACEHOLDER_PREFIX = 'replace-with';
+
+function readJwtSecret(value: unknown, errors: string[]): string | undefined {
+  if (typeof value !== 'string' || value.length === 0) {
+    errors.push('JWT_SECRET is required');
+    return undefined;
+  }
+  if (value.length < 32) {
+    errors.push('JWT_SECRET must be at least 32 characters');
+    return undefined;
+  }
+  if (
+    value.length > 256 ||
+    value.trim() !== value ||
+    hasControlCharacter(value) ||
+    !isStrongJwtSecret(value)
+  ) {
+    errors.push('JWT_SECRET is not strong enough');
+    return undefined;
+  }
+  return value;
+}
+
+function isStrongJwtSecret(value: string): boolean {
+  const lowered = value.toLowerCase();
+  if (lowered.startsWith(JWT_SECRET_PLACEHOLDER_PREFIX)) {
+    return false;
+  }
+  return new Set(value).size >= 16;
+}
+
+function readSmtpPassword(
+  value: unknown,
+  errors: string[],
+): string | undefined {
+  if (typeof value !== 'string' || value.length === 0) {
+    errors.push('SMTP_PASSWORD is required when EMAIL_PROVIDER=gmail');
+    return undefined;
+  }
+  if (
+    value.length > 256 ||
+    value.trim().length === 0 ||
+    /[\r\n\0]/.test(value)
+  ) {
+    errors.push('SMTP_PASSWORD is invalid');
+    return undefined;
+  }
+  return value;
+}
+
+function parseFrontendUrl(value: unknown): URL | undefined {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 2048) {
+    return undefined;
+  }
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return undefined;
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    return undefined;
+  }
+  if (
+    url.username !== '' ||
+    url.password !== '' ||
+    url.search !== '' ||
+    url.hash !== ''
+  ) {
+    return undefined;
+  }
+  return url;
+}
+
+function normalizeFrontendUrl(url: URL): string {
+  const pathname = url.pathname.replace(/\/+$/, '');
+  return `${url.origin}${pathname === '' ? '' : pathname}`;
+}
+
+function parseMailboxHeader(value: unknown): MailboxHeader | undefined {
+  if (
+    typeof value !== 'string' ||
+    value.length === 0 ||
+    value.length > 320 ||
+    hasControlCharacter(value)
+  ) {
+    return undefined;
+  }
+  let trimmed = value.trim();
+  if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    trimmed = trimmed.slice(1, -1).trim();
+  }
+  if (isEmailAddress(trimmed)) {
+    return { address: trimmed, formatted: trimmed };
+  }
+  const match = /^(?<name>.+?)\s*<(?<address>[^<>]+)>$/.exec(trimmed);
+  if (!match?.groups) {
+    return undefined;
+  }
+  const name = match.groups.name
+    .trim()
+    .replace(/^"(.*)"$/, '$1')
+    .trim();
+  const address = match.groups.address.trim();
+  if (!isDisplayName(name) || !isEmailAddress(address)) {
+    return undefined;
+  }
+  return { address, formatted: `${name} <${address}>` };
+}
+
+function isDisplayName(value: string): boolean {
+  return (
+    value.length > 0 &&
+    value.length <= 80 &&
+    !hasControlCharacter(value) &&
+    !/[<>"\\]/.test(value)
+  );
+}
+
+function hasControlCharacter(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code <= 31 || code === 127) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isEmailAddress(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length <= 254 &&
+    !/[\r\n]/.test(value) &&
+    /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)
+  );
 }

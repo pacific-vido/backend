@@ -1,6 +1,6 @@
 # Pacificvido backend
 
-NestJS 12 API for the Pacificvido private video host. This repository is the production foundation: configuration, Prisma ORM 7, PostgreSQL through the driver adapter, and health checks. It does not contain user, room, or video models yet.
+NestJS 12 API for the Pacificvido private video host. This repository is the production foundation: configuration, Prisma ORM 7, PostgreSQL through the driver adapter, health checks, and email/password registration. Rooms, video, login, and refresh are not implemented yet.
 
 PostgreSQL is not connected in this workspace unless you set `DATABASE_URL` and run the app against a database you control. Railway deploy is not done from here.
 
@@ -56,6 +56,7 @@ The API listens on `0.0.0.0` and `PORT` (default in the example is 3000).
 
 - `GET http://localhost:3000/api/health` checks the process only.
 - `GET http://localhost:3000/api/health/db` runs `SELECT 1`. A database failure returns HTTP 503 and a fixed JSON body. The response does not include the driver error or the connection string.
+- `POST http://localhost:3000/api/auth/register` creates an unverified user and an email-verification token. `EMAIL_PROVIDER=log` accepts the message without sending it. `EMAIL_PROVIDER=gmail` sends it through Gmail SMTP. The response does not include the password, the password hash, or the verification token.
 
 If PostgreSQL is down, the process still starts. `/api/health` stays available. Startup logs the error name only.
 
@@ -69,12 +70,13 @@ If PostgreSQL is down, the process still starts. `/api/health` stays available. 
 | `npm run prisma:migrate:dev` | Create a migration from the schema against a development database |
 | `npm run prisma:migrate:deploy` | Apply committed migrations. Use this only when you intend to change that database |
 | `npm test` | Unit tests, one run |
-| `npm run test:e2e` | Health e2e tests with Prisma mocked |
+| `npm run test:e2e` | Health, registration, and session e2e tests with Prisma and email delivery mocked |
 | `npm run lint` | Oxlint |
+| `npm run email:verify` | Build, then check Gmail SMTP authentication. No database writes and no test message |
 
 `prisma db push` is not part of the workflow. Production schema changes go through committed migrations and `prisma migrate deploy`.
 
-There are no application tables yet. `prisma/migrations/20261113170000_baseline` only records an empty baseline.
+Registration uses the existing `users` and `auth_tokens` tables. It does not add a migration. `prisma/migrations/20261113170000_baseline` is the empty baseline; the MVP tables are in the later migration.
 
 ## Environment
 
@@ -85,6 +87,14 @@ Required:
 | `NODE_ENV` | `development`, `test`, or `production` |
 | `PORT` | HTTP port. Railway injects this at runtime |
 | `DATABASE_URL` | PostgreSQL URL, for example `postgresql://USER:PASSWORD@HOST:5432/DATABASE` |
+| `FRONTEND_URL` | Absolute public site origin used in the verification link. Production requires `https` |
+| `EMAIL_FROM` | Sender for verification mail. A bare address or `Name <address>` |
+| `EMAIL_PROVIDER` | `log` in development and test, or `gmail` for SMTP. Production rejects `log` |
+| `JWT_SECRET` | HS256 key for access tokens. 32–256 characters. Required in every environment, including development. There is no default, and the `.env.example` placeholder is rejected |
+| `SMTP_HOST` | Required for `gmail`. `smtp.gmail.com` or `smtp.googlemail.com` |
+| `SMTP_PORT` | Required for `gmail`. `465` (implicit TLS) or `587` (STARTTLS) |
+| `SMTP_USER` | Required for `gmail`. The Gmail account used to authenticate |
+| `SMTP_PASSWORD` | Required for `gmail`. A Google app password, not the account password |
 
 `prisma generate` loads `prisma7.config.ts`, which reads `DATABASE_URL`. Generation does not open a connection and does not migrate. `npm run build` therefore needs the variable to be present, including on Railway.
 
@@ -116,7 +126,7 @@ These steps are for you to run in the Railway dashboard. Nothing here has been d
    - Name: `DATABASE_URL`
    - Value: `${{Postgres.DATABASE_URL}}`
    Use the variable reference Railway shows for your Postgres service (the service name may differ). Prefer this private URL. Do not paste the public URL into Git.
-5. Add `NODE_ENV=production`. Railway also sets `NODE_ENV` at runtime; set it explicitly so validation is obvious. Railway sets `PORT` itself. Do not hardcode the port.
+5. Add `NODE_ENV=production`. Railway also sets `NODE_ENV` at runtime; set it explicitly so validation is obvious. Railway sets `PORT` itself. Do not hardcode the port. Also set `FRONTEND_URL` to the public `https` origin, `EMAIL_FROM`, `EMAIL_PROVIDER`, and `JWT_SECRET`. `EMAIL_PROVIDER=log` is rejected in production. `EMAIL_PROVIDER=gmail` is allowed when `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, and `SMTP_PASSWORD` are set. `SMTP_PASSWORD` must be a Google app password. `JWT_SECRET` is the access-token signing key. Generate a new random value of at least 32 characters. Do not reuse the placeholder from `.env.example`. The process refuses to start when it is missing or weak.
 6. Confirm the service settings match `railway.json`:
    - Build command: `npm run build` (`prisma generate && nest build`)
    - Start command: `npm run start:prod`
@@ -145,6 +155,8 @@ src/app.module.ts
 src/common/
 src/config/
 src/database/
+src/modules/auth/
+src/modules/email/
 src/modules/health/
 test/
 railway.json

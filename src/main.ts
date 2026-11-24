@@ -2,10 +2,12 @@ import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
 import { API_GLOBAL_PREFIX } from './common/constants.js';
+import { configureHttp } from './configure-http.js';
 import { AppModule } from './app.module.js';
 
 async function bootstrap(): Promise<void> {
   const app = await NestFactory.create(AppModule);
+  configureHttp(app);
   app.enableShutdownHooks();
   app.setGlobalPrefix(API_GLOBAL_PREFIX);
 
@@ -18,10 +20,9 @@ async function bootstrap(): Promise<void> {
 void bootstrap().catch((error: unknown) => {
   const message =
     error instanceof Error ? error.message : 'Application failed to start';
-  const safeMessage = message.replace(
-    /postgres(?:ql)?:\/\/\S+/gi,
-    '[redacted-database-url]',
-  );
+  const safeMessage = message
+    .replace(/postgres(?:ql)?:\/\/\S+/gi, '[redacted-database-url]')
+    .replace(/smtps?:\/\/\S+/gi, '[redacted-smtp-url]');
   console.error(safeMessage);
   process.exit(1);
 });
