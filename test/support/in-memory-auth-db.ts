@@ -9,6 +9,7 @@ export interface StoredUser {
   globalRole: string;
   emailVerifiedAt: Date | null;
   disabledAt: Date | null;
+  createdAt?: Date;
   updatedAt?: Date;
 }
 
@@ -38,6 +39,7 @@ interface UserUpdateData {
   disabledAt?: Date | null;
   passwordHash?: string;
   displayName?: string;
+  globalRole?: string;
 }
 
 interface TokenCreateData {
@@ -56,9 +58,20 @@ interface TokenUpdateData {
   revokedAt?: Date | null;
 }
 
+interface UserTextFilter {
+  contains: string;
+  mode?: 'insensitive' | 'default';
+}
+
 interface UserWhere {
-  id?: string;
-  email?: string;
+  id?: string | { not: string };
+  email?: string | UserTextFilter;
+  displayName?: UserTextFilter;
+  globalRole?: string;
+  disabledAt?: null | { not: null };
+  emailVerifiedAt?: null | { not: null };
+  AND?: UserWhere[];
+  OR?: UserWhere[];
 }
 
 interface TokenWhere {
@@ -142,6 +155,22 @@ export class InMemoryAuthDatabase {
         const user = this.users.find((entry) => userMatches(entry, args.where));
         return user ? cloneUser(user) : null;
       },
+      findMany: async (args: {
+        where?: UserWhere;
+        skip?: number;
+        take?: number;
+      }): Promise<StoredUser[]> => {
+        const matched = this.users
+          .filter((entry) => userMatches(entry, args.where))
+          .sort(compareUsersDesc);
+        const skip = args.skip ?? 0;
+        const take = args.take ?? matched.length;
+        return matched
+          .slice(skip, skip + take)
+          .map((entry) => cloneUser(entry));
+      },
+      count: async (args: { where?: UserWhere } = {}): Promise<number> =>
+        this.users.filter((entry) => userMatches(entry, args.where)).length,
     },
     authToken: {
       findUnique: async (args: {
@@ -218,6 +247,10 @@ export class InMemoryAuthDatabase {
           overlay.newUsers.push(user);
           return { id: user.id };
         },
+        count: async (args: { where?: UserWhere } = {}) =>
+          this.visibleUsers(overlay).filter((entry) =>
+            userMatches(entry, args.where),
+          ).length,
         update: async (args: {
           where: { id: string };
           data: UserUpdateData;
@@ -452,6 +485,7 @@ interface InMemoryAuthTransaction {
   $queryRaw: (query: unknown, ...values: unknown[]) => Promise<unknown[]>;
   user: {
     findUnique: (args: { where: UserWhere }) => Promise<StoredUser | null>;
+    count: (args?: { where?: UserWhere }) => Promise<number>;
     create: (args: { data: UserCreateData }) => Promise<{ id: string }>;
     update: (args: {
       where: { id: string };
@@ -493,6 +527,9 @@ function cloneUser(user: StoredUser): StoredUser {
   if (user.updatedAt !== undefined) {
     cloned.updatedAt = new Date(user.updatedAt.getTime());
   }
+  if (user.createdAt !== undefined) {
+    cloned.createdAt = new Date(user.createdAt.getTime());
+  }
   return cloned;
 }
 
@@ -525,6 +562,8 @@ function applyUserUpdate(user: StoredUser, data: UserUpdateData): StoredUser {
       data.passwordHash === undefined ? user.passwordHash : data.passwordHash,
     displayName:
       data.displayName === undefined ? user.displayName : data.displayName,
+    globalRole:
+      data.globalRole === undefined ? user.globalRole : data.globalRole,
     updatedAt: new Date(),
   };
 }
@@ -555,14 +594,95 @@ function isActiveRefresh(data: TokenCreateData): boolean {
   );
 }
 
-function userMatches(user: StoredUser, where: UserWhere): boolean {
-  if (where.id !== undefined && user.id !== where.id) {
+function userMatches(user: StoredUser, where: UserWhere | undefined): boolean {
+  if (where === undefined) {
+    return true;
+  }
+  if (
+    where.AND !== undefined &&
+    !where.AND.every((entry) => userMatches(user, entry))
+  ) {
     return false;
   }
-  if (where.email !== undefined && user.email !== where.email) {
+  if (
+    where.OR !== undefined &&
+    !where.OR.some((entry) => userMatches(user, entry))
+  ) {
     return false;
   }
-  return where.id !== undefined || where.email !== undefined;
+  if (!idMatches(user.id, where.id)) {
+    return false;
+  }
+  if (!textMatches(user.email, where.email)) {
+    return false;
+  }
+  if (
+    where.displayName !== undefined &&
+    !textMatches(user.displayName, where.displayName)
+  ) {
+    return false;
+  }
+  if (where.globalRole !== undefined && user.globalRole !== where.globalRole) {
+    return false;
+  }
+  if (!nullableMatches(user.disabledAt, where.disabledAt)) {
+    return false;
+  }
+  if (!nullableMatches(user.emailVerifiedAt, where.emailVerifiedAt)) {
+    return false;
+  }
+  return true;
+}
+
+function idMatches(
+  id: string,
+  filter: string | { not: string } | undefined,
+): boolean {
+  if (filter === undefined) {
+    return true;
+  }
+  if (typeof filter === 'string') {
+    return id === filter;
+  }
+  return id !== filter.not;
+}
+
+function textMatches(
+  value: string,
+  filter: string | UserTextFilter | undefined,
+): boolean {
+  if (filter === undefined) {
+    return true;
+  }
+  if (typeof filter === 'string') {
+    return value === filter;
+  }
+  return value.toLowerCase().includes(filter.contains.toLowerCase());
+}
+
+function nullableMatches(
+  value: Date | null,
+  filter: null | { not: null } | undefined,
+): boolean {
+  if (filter === undefined) {
+    return true;
+  }
+  if (filter === null) {
+    return value === null;
+  }
+  return value !== null;
+}
+
+function compareUsersDesc(left: StoredUser, right: StoredUser): number {
+  const created =
+    (right.createdAt?.getTime() ?? 0) - (left.createdAt?.getTime() ?? 0);
+  if (created !== 0) {
+    return created;
+  }
+  if (left.id === right.id) {
+    return 0;
+  }
+  return left.id < right.id ? 1 : -1;
 }
 
 function tokenMatches(token: StoredToken, where: TokenWhere): boolean {
@@ -627,6 +747,9 @@ function lockKeyFromQuery(
 ): string | undefined {
   const text = sqlText(query);
   const params = sqlValues(query, values);
+  if (text.includes('lock:global_admin')) {
+    return 'global-admin';
+  }
   const parameter = params[0];
   if (typeof parameter !== 'string' || parameter.length === 0) {
     return undefined;

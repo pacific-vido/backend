@@ -2,15 +2,10 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { AuthTokenType, Prisma } from '../../../generated/prisma/client.js';
 import { PrismaService } from '../../../database/prisma.service.js';
+import { lockUserRow } from '../../../database/locks/user-lock.js';
 import { isUuid } from '../auth-ids.js';
-import {
-  toGlobalRole,
-  type AuthenticatedUser,
-} from '../authenticated-user.js';
-import {
-  REFRESH_TOKEN_BYTES,
-  REFRESH_TTL_MS,
-} from '../session.constants.js';
+import { toGlobalRole, type AuthenticatedUser } from '../authenticated-user.js';
+import { REFRESH_TOKEN_BYTES, REFRESH_TTL_MS } from '../session.constants.js';
 
 const REFRESH_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 
@@ -65,6 +60,7 @@ export class RefreshSessionService {
     const familyId = randomUUID();
     const issued = issueRefreshSecret(now);
     const stored = await this.prisma.$transaction(async (tx) => {
+      await lockUserRow(tx, userId);
       const user = await tx.user.findUnique({ where: { id: userId } });
       if (!user || user.disabledAt !== null || user.emailVerifiedAt === null) {
         return false;
@@ -94,12 +90,26 @@ export class RefreshSessionService {
    * `rejected`. The rejection is a normal return so those writes commit before
    * the caller responds with HTTP 401.
    */
-  async rotate(rawToken: string | undefined, now: Date): Promise<RefreshRotation> {
+  async rotate(
+    rawToken: string | undefined,
+    now: Date,
+  ): Promise<RefreshRotation> {
     if (rawToken === undefined || !isRefreshTokenFormat(rawToken)) {
       return { status: 'rejected' };
     }
     const tokenHash = hashRefreshToken(rawToken);
+    const located = await this.prisma.authToken.findUnique({
+      where: { tokenHash },
+    });
+    if (
+      !located ||
+      located.tokenType !== AuthTokenType.REFRESH ||
+      located.familyId === null
+    ) {
+      return { status: 'rejected' };
+    }
     return this.prisma.$transaction(async (tx): Promise<RefreshRotation> => {
+      await lockUserRow(tx, located.userId);
       await lockRefreshToken(tx, tokenHash);
       const token = await tx.authToken.findUnique({ where: { tokenHash } });
       if (
@@ -163,7 +173,18 @@ export class RefreshSessionService {
       return;
     }
     const tokenHash = hashRefreshToken(rawToken);
+    const located = await this.prisma.authToken.findUnique({
+      where: { tokenHash },
+    });
+    if (
+      !located ||
+      located.tokenType !== AuthTokenType.REFRESH ||
+      located.familyId === null
+    ) {
+      return;
+    }
     await this.prisma.$transaction(async (tx) => {
+      await lockUserRow(tx, located.userId);
       await lockRefreshToken(tx, tokenHash);
       const token = await tx.authToken.findUnique({ where: { tokenHash } });
       if (

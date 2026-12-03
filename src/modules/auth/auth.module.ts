@@ -6,6 +6,7 @@ import { ChangePasswordService } from './change-password.service.js';
 import { AuthSessionService } from './auth-session.service.js';
 import { JwtAuthGuard } from './guards/jwt-auth.guard.js';
 import { RefreshOriginGuard } from './guards/refresh-origin.guard.js';
+import { RolesGuard } from './guards/roles.guard.js';
 import { AuthRateLimitService } from './services/auth-rate-limit.service.js';
 import { EmailVerificationTokenService } from './services/email-verification-token.service.js';
 import { JwtAccessService } from './services/jwt-access.service.js';
@@ -33,6 +34,7 @@ import { ResendRateLimitService } from './services/resend-rate-limit.service.js'
     RefreshSessionService,
     JwtAccessService,
     JwtAuthGuard,
+    RolesGuard,
     RefreshOriginGuard,
   ],
   exports: [
@@ -41,6 +43,7 @@ import { ResendRateLimitService } from './services/resend-rate-limit.service.js'
     JwtAccessService,
     RefreshSessionService,
     JwtAuthGuard,
+    RolesGuard,
   ],
 })
 export class AuthModule {}

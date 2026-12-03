@@ -12,6 +12,7 @@ import {
   Prisma,
 } from '../../generated/prisma/client.js';
 import { PrismaService } from '../../database/prisma.service.js';
+import { lockUserRow } from '../../database/locks/user-lock.js';
 import { EmailService } from '../email/email.service.js';
 import {
   isValidDisplayName,
@@ -201,7 +202,7 @@ export class AuthService {
         return false;
       }
 
-      await this.lockUserRow(tx, located.userId);
+      await lockUserRow(tx, located.userId);
       await this.lockVerificationToken(tx, tokenHash);
 
       const token = await tx.authToken.findUnique({
@@ -321,7 +322,7 @@ export class AuthService {
         return undefined;
       }
 
-      await this.lockUserRow(tx, existing.id);
+      await lockUserRow(tx, existing.id);
 
       const user = await tx.user.findUnique({
         where: { id: existing.id },
@@ -384,19 +385,6 @@ export class AuthService {
         displayName: user.displayName,
       };
     });
-  }
-
-  private async lockUserRow(
-    tx: Prisma.TransactionClient,
-    userId: string,
-  ): Promise<void> {
-    await tx.$queryRaw`
-      -- lock:user
-      SELECT id
-      FROM users
-      WHERE id = CAST(${userId} AS uuid)
-      FOR UPDATE
-    `;
   }
 
   private async lockVerificationToken(

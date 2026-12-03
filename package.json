@@ -18,6 +18,8 @@
     "start:debug": "nest start --debug --watch",
     "start:prod": "node dist/main.js",
     "email:verify": "nest build && node dist/modules/email/verify-smtp.js",
+    "admin:bootstrap": "nest build && node dist/cli/bootstrap-super-admin.js",
+    "test:integration:db": "vitest run --config ./vitest.config.integration.ts",
     "lint": "oxlint --type-aware src/ test/",
     "test": "vitest run",
     "test:watch": "vitest",

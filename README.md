@@ -1,6 +1,6 @@
 # Pacificvido backend
 
-NestJS 12 API for the Pacificvido private video host. This repository is the production foundation: configuration, Prisma ORM 7, PostgreSQL through the driver adapter, health checks, and email/password registration. Rooms, video, login, and refresh are not implemented yet.
+NestJS 12 API for the Pacificvido private video host. This repository is the production foundation: configuration, Prisma ORM 7, PostgreSQL through the driver adapter, health checks, email/password registration, sessions, profile updates, and global roles. Rooms, video, and in-room roles are not implemented yet.
 
 PostgreSQL is not connected in this workspace unless you set `DATABASE_URL` and run the app against a database you control. Railway deploy is not done from here.
 
@@ -70,9 +70,11 @@ If PostgreSQL is down, the process still starts. `/api/health` stays available. 
 | `npm run prisma:migrate:dev` | Create a migration from the schema against a development database |
 | `npm run prisma:migrate:deploy` | Apply committed migrations. Use this only when you intend to change that database |
 | `npm test` | Unit tests, one run |
-| `npm run test:e2e` | Health, registration, and session e2e tests with Prisma and email delivery mocked |
+| `npm run test:e2e` | HTTP tests with Prisma and email delivery mocked, including admin routes |
 | `npm run lint` | Oxlint |
 | `npm run email:verify` | Build, then check Gmail SMTP authentication. No database writes and no test message |
+| `npm run admin:bootstrap -- --user-id=<uuid>` | Assign the first super administrator. See [docs/admin-api.md](docs/admin-api.md). Not run on startup or deploy |
+| `npm run test:integration:db` | PostgreSQL concurrency tests. Skips unless a separate local test database is confirmed. Does not use `DATABASE_URL` as a fallback |
 
 `prisma db push` is not part of the workflow. Production schema changes go through committed migrations and `prisma migrate deploy`.
 
@@ -156,10 +158,21 @@ src/common/
 src/config/
 src/database/
 src/modules/auth/
+src/modules/admin/
 src/modules/email/
 src/modules/health/
+src/modules/users/
+src/cli/
 test/
 railway.json
 ```
 
 `src/generated/prisma` appears only after `prisma generate`.
+
+## Global roles
+
+`USER`, `MODERATOR`, and `SUPER_ADMIN` live on `users.global_role`. Registration always creates `USER`. The access token does not carry the role. `JwtAuthGuard` loads it from PostgreSQL, and `RolesGuard` checks that value. A global role does not open a private room or a private video.
+
+Only an active `SUPER_ADMIN` can list users, read one user, change `globalRole`, or set `disabledAt`. Blocking revokes that user's refresh sessions inside the same transaction. The last active super administrator cannot be demoted or blocked. The first one is assigned with the bootstrap command above, from a trusted shell, and only for a user who already exists, has a verified email, and is not disabled. Do not add the command to the Railway start or pre-deploy command.
+
+The HTTP contract, error codes, lock order, and test command are in [docs/admin-api.md](docs/admin-api.md).

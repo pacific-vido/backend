@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import { AuthTokenType, Prisma } from '../../generated/prisma/client.js';
 import { PrismaService } from '../../database/prisma.service.js';
+import { lockUserRow } from '../../database/locks/user-lock.js';
 import { EmailService } from '../email/email.service.js';
 import {
   isValidNormalizedEmail,
@@ -327,19 +328,6 @@ function isActiveResetToken(token: ResetTokenState, now: Date): boolean {
     token.revokedAt === null &&
     token.expiresAt.getTime() > now.getTime()
   );
-}
-
-async function lockUserRow(
-  tx: Prisma.TransactionClient,
-  userId: string,
-): Promise<void> {
-  await tx.$queryRaw`
-    -- lock:user
-    SELECT id
-    FROM users
-    WHERE id = CAST(${userId} AS uuid)
-    FOR UPDATE
-  `;
 }
 
 async function lockResetToken(

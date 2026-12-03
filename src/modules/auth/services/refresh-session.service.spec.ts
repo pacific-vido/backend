@@ -82,9 +82,11 @@ describe('RefreshSessionService', () => {
     expect(rows[1]?.usedAt).toBeNull();
     expect(rows[1]?.familyId).toBe(issued?.familyId);
     expect(rows[1]?.tokenHash).toBe(hashRefreshToken(rotated.rawToken));
-    expect(database.lockKeys).toContain(
+    expect(database.lockKeys).toEqual([
+      `user:${user.id}`,
+      `user:${user.id}`,
       `token:${hashRefreshToken(issued?.rawToken ?? '')}`,
-    );
+    ]);
   });
 
   it('commits family revocation when a used token is presented again', async () => {

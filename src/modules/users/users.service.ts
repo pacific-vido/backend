@@ -5,8 +5,8 @@ import {
   Logger,
   UnauthorizedException,
 } from '@nestjs/common';
-import { Prisma } from '../../generated/prisma/client.js';
 import { PrismaService } from '../../database/prisma.service.js';
+import { lockUserRow } from '../../database/locks/user-lock.js';
 import {
   toGlobalRole,
   toPublicUserProfile,
@@ -87,19 +87,6 @@ export class UsersService {
     }
     return updated;
   }
-}
-
-async function lockUserRow(
-  tx: Prisma.TransactionClient,
-  userId: string,
-): Promise<void> {
-  await tx.$queryRaw`
-    -- lock:user
-    SELECT id
-    FROM users
-    WHERE id = CAST(${userId} AS uuid)
-    FOR UPDATE
-  `;
 }
 
 function errorName(error: unknown): string {

@@ -8,8 +8,9 @@ import {
   Logger,
   UnauthorizedException,
 } from '@nestjs/common';
-import { AuthTokenType, Prisma } from '../../generated/prisma/client.js';
+import { AuthTokenType } from '../../generated/prisma/client.js';
 import { PrismaService } from '../../database/prisma.service.js';
+import { lockUserRow } from '../../database/locks/user-lock.js';
 import { isValidPassword } from './registration-policy.js';
 import { AUTH_RATE_LIMIT_MESSAGE } from './session.constants.js';
 import { AuthRateLimitService } from './services/auth-rate-limit.service.js';
@@ -168,19 +169,6 @@ export class ChangePasswordService {
       return false;
     }
   }
-}
-
-async function lockUserRow(
-  tx: Prisma.TransactionClient,
-  userId: string,
-): Promise<void> {
-  await tx.$queryRaw`
-    -- lock:user
-    SELECT id
-    FROM users
-    WHERE id = CAST(${userId} AS uuid)
-    FOR UPDATE
-  `;
 }
 
 function errorName(error: unknown): string {
