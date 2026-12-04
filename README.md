@@ -1,6 +1,6 @@
 # Pacificvido backend
 
-NestJS 12 API for the Pacificvido private video host. This repository is the production foundation: configuration, Prisma ORM 7, PostgreSQL through the driver adapter, health checks, email/password registration, sessions, profile updates, and global roles. Rooms, video, and in-room roles are not implemented yet.
+NestJS 12 API for the Pacificvido private video host. This repository is the production foundation: configuration, Prisma ORM 7, PostgreSQL through the driver adapter, health checks, email/password registration, sessions, profile updates, global roles, and private rooms. Video upload and in-room invitations are not implemented yet.
 
 PostgreSQL is not connected in this workspace unless you set `DATABASE_URL` and run the app against a database you control. Railway deploy is not done from here.
 
@@ -70,11 +70,11 @@ If PostgreSQL is down, the process still starts. `/api/health` stays available. 
 | `npm run prisma:migrate:dev` | Create a migration from the schema against a development database |
 | `npm run prisma:migrate:deploy` | Apply committed migrations. Use this only when you intend to change that database |
 | `npm test` | Unit tests, one run |
-| `npm run test:e2e` | HTTP tests with Prisma and email delivery mocked, including admin routes |
+| `npm run test:e2e` | HTTP tests with Prisma and email delivery mocked, including admin routes and private rooms |
 | `npm run lint` | Oxlint |
 | `npm run email:verify` | Build, then check Gmail SMTP authentication. No database writes and no test message |
 | `npm run admin:bootstrap -- --user-id=<uuid>` | Assign the first super administrator. See [docs/admin-api.md](docs/admin-api.md). Not run on startup or deploy |
-| `npm run test:integration:db` | PostgreSQL concurrency tests. Skips unless a separate local test database is confirmed. Does not use `DATABASE_URL` as a fallback |
+| `npm run test:integration:db` | PostgreSQL tests for admin concurrency and room cascades. Skips unless a separate local test database is confirmed. Does not use `DATABASE_URL` as a fallback |
 
 `prisma db push` is not part of the workflow. Production schema changes go through committed migrations and `prisma migrate deploy`.
 
@@ -159,6 +159,7 @@ src/config/
 src/database/
 src/modules/auth/
 src/modules/admin/
+src/modules/rooms/
 src/modules/email/
 src/modules/health/
 src/modules/users/
@@ -176,3 +177,11 @@ railway.json
 Only an active `SUPER_ADMIN` can list users, read one user, change `globalRole`, or set `disabledAt`. Blocking revokes that user's refresh sessions inside the same transaction. The last active super administrator cannot be demoted or blocked. The first one is assigned with the bootstrap command above, from a trusted shell, and only for a user who already exists, has a verified email, and is not disabled. Do not add the command to the Railway start or pre-deploy command.
 
 The HTTP contract, error codes, lock order, and test command are in [docs/admin-api.md](docs/admin-api.md).
+
+## Private rooms
+
+Every room is private. `USER`, `MODERATOR`, and `SUPER_ADMIN` may each create rooms. A global role does not open someone else's room. The owner is `rooms.owner_id`. `EDITOR` and `VIEWER` come from `room_members`. The owner is not a member row.
+
+`POST /api/rooms`, `GET /api/rooms`, `GET /api/rooms/:id`, `PATCH /api/rooms/:id`, and `DELETE /api/rooms/:id` require a live access token. Responses that contain a room send `Cache-Control: no-store`. A caller who cannot see a room gets the same 404 as a missing room. A member who is not the owner gets 403 when changing or deleting it. Deleting a room uses the existing foreign-key cascades and does not delete the source video.
+
+The contract, lock order, and limits of this stage are in [docs/rooms-api.md](docs/rooms-api.md).

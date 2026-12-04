@@ -1,5 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { Prisma } from '../../src/generated/prisma/client.js';
+import {
+  commitRoomOverlay,
+  createRoomDelegate,
+  emptyRoomOverlay,
+  type RoomDelegate,
+  type RoomOverlay,
+  type StoredRoom,
+  type StoredRoomMember,
+} from './in-memory-room-delegate.js';
 
 export interface StoredUser {
   id: string;
@@ -86,7 +95,7 @@ interface TokenWhere {
   expiresAt?: { gt?: Date };
 }
 
-interface Overlay {
+interface Overlay extends RoomOverlay {
   newUsers: StoredUser[];
   userUpdates: Map<string, StoredUser>;
   newTokens: StoredToken[];
@@ -132,7 +141,13 @@ export function activeRefreshConflict(): Prisma.PrismaClientKnownRequestError {
 export class InMemoryAuthDatabase {
   readonly users: StoredUser[] = [];
   readonly tokens: StoredToken[] = [];
+  readonly rooms: StoredRoom[] = [];
+  readonly roomMembers: StoredRoomMember[] = [];
   readonly lockKeys: string[] = [];
+  roomWriteCount = 0;
+  failNextRoomWrite = false;
+  /** Next updateMany or deleteMany matches no row and does not write. */
+  missNextRoomWrite = false;
   failNextTokenInsert = false;
   failNextTokenUpdate = false;
   failNextTokenUpdateMany = false;
@@ -186,6 +201,7 @@ export class InMemoryAuthDatabase {
         return token ? cloneToken(token) : null;
       },
     },
+    room: createRoomDelegate(this, null),
   };
 
   private async transaction<T>(
@@ -347,6 +363,7 @@ export class InMemoryAuthDatabase {
           return { count };
         },
       },
+      room: createRoomDelegate(this, overlay),
     };
   }
 
@@ -452,6 +469,7 @@ export class InMemoryAuthDatabase {
         this.tokens[index] = token;
       }
     }
+    commitRoomOverlay(this, overlay);
   }
 
   private rollback(overlay: Overlay): void {
@@ -507,6 +525,7 @@ interface InMemoryAuthTransaction {
       data: TokenUpdateData;
     }) => Promise<{ count: number }>;
   };
+  room: RoomDelegate;
 }
 
 function emptyOverlay(): Overlay {
@@ -515,6 +534,7 @@ function emptyOverlay(): Overlay {
     userUpdates: new Map<string, StoredUser>(),
     newTokens: [],
     tokenUpdates: new Map<string, StoredToken>(),
+    ...emptyRoomOverlay(),
   };
 }
 
@@ -759,6 +779,9 @@ function lockKeyFromQuery(
   }
   if (text.includes('lock:auth_token')) {
     return `token:${parameter}`;
+  }
+  if (text.includes('lock:room')) {
+    return `room:${parameter}`;
   }
   return undefined;
 }
