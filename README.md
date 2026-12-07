@@ -1,6 +1,6 @@
 # Pacificvido backend
 
-NestJS 12 API for the Pacificvido private video host. This repository is the production foundation: configuration, Prisma ORM 7, PostgreSQL through the driver adapter, health checks, email/password registration, sessions, profile updates, global roles, and private rooms. Video upload and in-room invitations are not implemented yet.
+NestJS 12 API for the Pacificvido private video host. This repository is the production foundation: configuration, Prisma ORM 7, PostgreSQL through the driver adapter, health checks, email/password registration, sessions, profile updates, global roles, private rooms, room members, and email invitations. Video upload is not implemented yet.
 
 PostgreSQL is not connected in this workspace unless you set `DATABASE_URL` and run the app against a database you control. Railway deploy is not done from here.
 
@@ -184,4 +184,4 @@ Every room is private. `USER`, `MODERATOR`, and `SUPER_ADMIN` may each create ro
 
 `POST /api/rooms`, `GET /api/rooms`, `GET /api/rooms/:id`, `PATCH /api/rooms/:id`, and `DELETE /api/rooms/:id` require a live access token. Responses that contain a room send `Cache-Control: no-store`. A caller who cannot see a room gets the same 404 as a missing room. A member who is not the owner gets 403 when changing or deleting it. Deleting a room uses the existing foreign-key cascades and does not delete the source video.
 
-The contract, lock order, and limits of this stage are in [docs/rooms-api.md](docs/rooms-api.md).
+The room contract is in [docs/rooms-api.md](docs/rooms-api.md). Members and invitations are in [docs/room-members-api.md](docs/room-members-api.md).

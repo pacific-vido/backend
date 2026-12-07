@@ -80,4 +80,40 @@ describe('LogEmailService', () => {
     expect(logged).not.toContain('john@example.com');
     expect(logged).not.toContain('<script>');
   });
+
+  it('accepts a room invitation message without logging the raw token', async () => {
+    const rawToken = 'invite-secret-token-should-not-be-logged';
+    const config = {
+      getOrThrow: (key: string) => {
+        const values: Record<string, string> = {
+          EMAIL_FROM: 'noreply@example.com',
+          FRONTEND_URL: 'http://localhost:3001',
+        };
+        const value = values[key];
+        if (value === undefined) {
+          throw new Error(`Missing ${key}`);
+        }
+        return value;
+      },
+    } as ConfigService;
+
+    await new LogEmailService(config).sendRoomInvitation({
+      to: 'guest@example.com',
+      inviterDisplayName: 'Ada <script>',
+      roomTitle: 'Training',
+      grantedRole: 'EDITOR',
+      rawToken,
+    });
+
+    const logged = log.mock.calls
+      .map((call) => call.map(String).join(' '))
+      .join('\n');
+    expect(logged).toContain(
+      'Development email adapter accepted a room invitation message',
+    );
+    expect(logged).not.toContain(rawToken);
+    expect(logged).not.toContain('invitations/accept?token=');
+    expect(logged).not.toContain('guest@example.com');
+    expect(logged).not.toContain('<script>');
+  });
 });

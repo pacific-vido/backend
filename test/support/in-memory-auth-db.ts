@@ -7,8 +7,15 @@ import {
   type RoomDelegate,
   type RoomOverlay,
   type StoredRoom,
+  type StoredRoomInvitation,
   type StoredRoomMember,
 } from './in-memory-room-delegate.js';
+import {
+  createRoomInvitationDelegate,
+  createRoomMemberDelegate,
+  type RoomInvitationDelegate,
+  type RoomMemberDelegate,
+} from './in-memory-room-relations.js';
 
 export interface StoredUser {
   id: string;
@@ -73,7 +80,7 @@ interface UserTextFilter {
 }
 
 interface UserWhere {
-  id?: string | { not: string };
+  id?: string | { not: string } | { in: string[] };
   email?: string | UserTextFilter;
   displayName?: UserTextFilter;
   globalRole?: string;
@@ -143,11 +150,13 @@ export class InMemoryAuthDatabase {
   readonly tokens: StoredToken[] = [];
   readonly rooms: StoredRoom[] = [];
   readonly roomMembers: StoredRoomMember[] = [];
+  readonly roomInvitations: StoredRoomInvitation[] = [];
   readonly lockKeys: string[] = [];
   roomWriteCount = 0;
   failNextRoomWrite = false;
   /** Next updateMany or deleteMany matches no row and does not write. */
   missNextRoomWrite = false;
+  failNextInvitationWrite = false;
   failNextTokenInsert = false;
   failNextTokenUpdate = false;
   failNextTokenUpdateMany = false;
@@ -202,6 +211,8 @@ export class InMemoryAuthDatabase {
       },
     },
     room: createRoomDelegate(this, null),
+    roomMember: createRoomMemberDelegate(this, null),
+    roomInvitation: createRoomInvitationDelegate(this, null),
   };
 
   private async transaction<T>(
@@ -364,6 +375,8 @@ export class InMemoryAuthDatabase {
         },
       },
       room: createRoomDelegate(this, overlay),
+      roomMember: createRoomMemberDelegate(this, overlay),
+      roomInvitation: createRoomInvitationDelegate(this, overlay),
     };
   }
 
@@ -526,6 +539,8 @@ interface InMemoryAuthTransaction {
     }) => Promise<{ count: number }>;
   };
   room: RoomDelegate;
+  roomMember: RoomMemberDelegate;
+  roomInvitation: RoomInvitationDelegate;
 }
 
 function emptyOverlay(): Overlay {
@@ -656,13 +671,16 @@ function userMatches(user: StoredUser, where: UserWhere | undefined): boolean {
 
 function idMatches(
   id: string,
-  filter: string | { not: string } | undefined,
+  filter: string | { not: string } | { in: string[] } | undefined,
 ): boolean {
   if (filter === undefined) {
     return true;
   }
   if (typeof filter === 'string') {
     return id === filter;
+  }
+  if ('in' in filter) {
+    return filter.in.includes(id);
   }
   return id !== filter.not;
 }
@@ -782,6 +800,10 @@ function lockKeyFromQuery(
   }
   if (text.includes('lock:room')) {
     return `room:${parameter}`;
+  }
+  if (text.includes('lock:invitation')) {
+    const joined = params.filter((value) => typeof value === 'string').join(':');
+    return joined.length > 0 ? `invitation:${joined}` : undefined;
   }
   return undefined;
 }

@@ -17,11 +17,28 @@ export interface StoredRoomMember {
   createdAt: Date;
 }
 
+export interface StoredRoomInvitation {
+  id: string;
+  roomId: string;
+  email: string;
+  invitedById: string;
+  grantedRole: 'EDITOR' | 'VIEWER';
+  status: 'PENDING' | 'ACCEPTED' | 'REVOKED' | 'EXPIRED';
+  tokenHash: string;
+  expiresAt: Date;
+  acceptedAt: Date | null;
+  acceptedById: string | null;
+  revokedAt: Date | null;
+  createdAt: Date;
+}
+
 export interface RoomMemory {
   rooms: StoredRoom[];
   roomMembers: StoredRoomMember[];
+  roomInvitations: StoredRoomInvitation[];
   failNextRoomWrite: boolean;
   missNextRoomWrite: boolean;
+  failNextInvitationWrite: boolean;
   roomWriteCount: number;
 }
 
@@ -31,6 +48,9 @@ export interface RoomOverlay {
   deletedRoomIds: Set<string>;
   newMembers: StoredRoomMember[];
   deletedMemberIds: Set<string>;
+  memberUpdates: Map<string, StoredRoomMember>;
+  newInvitations: StoredRoomInvitation[];
+  invitationUpdates: Map<string, StoredRoomInvitation>;
 }
 
 interface RoomTextFilter {
@@ -101,6 +121,9 @@ export function emptyRoomOverlay(): RoomOverlay {
     deletedRoomIds: new Set<string>(),
     newMembers: [],
     deletedMemberIds: new Set<string>(),
+    memberUpdates: new Map<string, StoredRoomMember>(),
+    newInvitations: [],
+    invitationUpdates: new Map<string, StoredRoomInvitation>(),
   };
 }
 
@@ -131,9 +154,39 @@ export function commitRoomOverlay(
       memory.roomMembers.splice(index, 1);
     }
   }
+  for (const member of overlay.memberUpdates.values()) {
+    if (
+      overlay.deletedMemberIds.has(member.id) ||
+      overlay.deletedRoomIds.has(member.roomId)
+    ) {
+      continue;
+    }
+    const index = memory.roomMembers.findIndex((entry) => entry.id === member.id);
+    if (index >= 0) {
+      memory.roomMembers[index] = member;
+    }
+  }
   memory.roomMembers.push(
     ...overlay.newMembers.filter(
-      (member) => !overlay.deletedRoomIds.has(member.roomId),
+      (member) =>
+        !overlay.deletedRoomIds.has(member.roomId) &&
+        !overlay.deletedMemberIds.has(member.id),
+    ),
+  );
+  for (const invitation of overlay.invitationUpdates.values()) {
+    if (overlay.deletedRoomIds.has(invitation.roomId)) {
+      continue;
+    }
+    const index = memory.roomInvitations.findIndex(
+      (entry) => entry.id === invitation.id,
+    );
+    if (index >= 0) {
+      memory.roomInvitations[index] = invitation;
+    }
+  }
+  memory.roomInvitations.push(
+    ...overlay.newInvitations.filter(
+      (invitation) => !overlay.deletedRoomIds.has(invitation.roomId),
     ),
   );
 }
@@ -261,7 +314,7 @@ function consumeMiss(memory: RoomMemory): boolean {
   return true;
 }
 
-function visibleRooms(
+export function visibleRooms(
   memory: RoomMemory,
   overlay: RoomOverlay | null,
 ): StoredRoom[] {
@@ -287,20 +340,20 @@ function visibleRooms(
   return [...byId.values()].map((room) => cloneRoom(room));
 }
 
-function visibleMembers(
+export function visibleMembers(
   memory: RoomMemory,
   overlay: RoomOverlay | null,
 ): StoredRoomMember[] {
   const deletedRooms = overlay?.deletedRoomIds ?? new Set<string>();
   const deletedMembers = overlay?.deletedMemberIds ?? new Set<string>();
-  const combined = [
-    ...memory.roomMembers,
-    ...(overlay?.newMembers ?? []),
-  ];
-  return combined.filter(
-    (member) =>
-      !deletedMembers.has(member.id) && !deletedRooms.has(member.roomId),
-  );
+  const updates = overlay?.memberUpdates ?? new Map<string, StoredRoomMember>();
+  const combined = [...memory.roomMembers, ...(overlay?.newMembers ?? [])];
+  return combined
+    .map((member) => updates.get(member.id) ?? member)
+    .filter(
+      (member) =>
+        !deletedMembers.has(member.id) && !deletedRooms.has(member.roomId),
+    );
 }
 
 function storeRoom(
@@ -352,6 +405,15 @@ function removeRoom(memory: RoomMemory, roomId: string): void {
   for (let cursor = memory.roomMembers.length - 1; cursor >= 0; cursor -= 1) {
     if (memory.roomMembers[cursor]?.roomId === roomId) {
       memory.roomMembers.splice(cursor, 1);
+    }
+  }
+  for (
+    let cursor = memory.roomInvitations.length - 1;
+    cursor >= 0;
+    cursor -= 1
+  ) {
+    if (memory.roomInvitations[cursor]?.roomId === roomId) {
+      memory.roomInvitations.splice(cursor, 1);
     }
   }
 }

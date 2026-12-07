@@ -155,4 +155,39 @@ Lock order for these writes is the acting user row, then that room row. They do 
 
 Successful room responses send `Cache-Control: no-store`. CORS allows `DELETE` for the existing storefront origin. Credentials stay enabled. The origin list is unchanged.
 
-The in-memory double used by unit and HTTP tests records these lock keys and simulates the list filter, including LIKE escapes. It does not execute PostgreSQL row locks, triggers, or foreign keys. Those are covered by `npm run test:integration:db` when `INTEGRATION_DATABASE_URL` points at a separate local database whose name contains `test` and `INTEGRATION_DATABASE_CONFIRM=pacificvido-integration`. That command does not fall back to `DATABASE_URL` and refuses a non-local host. Invitations, membership management, and video placement are not part of this API.
+The in-memory double used by unit and HTTP tests records these lock keys and simulates the list filter, including LIKE escapes. It does not execute PostgreSQL row locks, triggers, or foreign keys. Those are covered by `npm run test:integration:db` when `INTEGRATION_DATABASE_URL` points at a separate local database whose name contains `test` and `INTEGRATION_DATABASE_CONFIRM=pacificvido-integration`. That command does not fall back to `DATABASE_URL` and refuses a non-local host. Video placement is not part of this API.
+
+## Room membership and invitations
+
+This adds the member and invitation routes on the existing `room_members` and `room_invitations` tables. It does not add a table, a column, or a migration. `OWNER` remains `rooms.owner_id` and is still not a `room_members` row. There is no ownership transfer.
+
+The room id parameter stays `:id`, matching the existing room routes. Member and invitation routes are:
+
+- `GET /api/rooms/:id/members`
+- `PATCH /api/rooms/:id/members/:userId`
+- `DELETE /api/rooms/:id/members/:userId`
+- `POST /api/rooms/:id/leave`
+- `GET /api/rooms/:id/invitations`
+- `POST /api/rooms/:id/invitations`
+- `DELETE /api/rooms/:id/invitations/:invitationId`
+- `POST /api/rooms/invitations/accept`
+
+`:userId` is the user id, not the membership row id. A caller who cannot see the room gets the same 404 as a missing room, including `SUPER_ADMIN` without a membership. An editor or viewer who calls an owner-only route gets 403. Successful responses send `Cache-Control: no-store`.
+
+`GET /api/rooms/:id/members` is allowed for the owner, an editor, and a viewer. Each item is `userId`, `displayName`, `role`, and `joinedAt`. The owner is first, with `joinedAt` taken from the room. Other rows follow `room_members.created_at`. The list does not include email, `globalRole`, `disabledAt`, password hashes, or avatar storage keys.
+
+Only the owner can change a member between `EDITOR` and `VIEWER`, or remove a member. The same role does not write again. `OWNER` cannot be assigned, removed, or changed on these routes. The owner cannot leave. An editor or viewer can leave. Removal and leaving delete that `room_members` row and set that email's `PENDING` and `ACCEPTED` invitations for the room to `REVOKED` with `revoked_at`. An already accepted invitation keeps `accepted_at` and `accepted_by_id`, which `room_invitations_status_chk` allows. The next read of the room, including `GET /api/rooms?scope=shared`, no longer includes that user. `scope=owned` and `scope=all` are unchanged.
+
+Only the owner can create, list, or revoke invitations. The body role is `EDITOR` or `VIEWER`. Email is trimmed and lowercased with the same helper as registration. The owner cannot invite their own email or an email that already belongs to a member. A second active invitation for the same room and email is HTTP 409. Active means `PENDING` and `expires_at` in the future. A `PENDING` row that is already past `expires_at` is marked `EXPIRED` inside the same transaction, and then a new row is inserted. The list returns only active rows and does not include `tokenHash` or the raw token.
+
+The secret is 32 random bytes, base64url-encoded. Only its SHA-256 hex is stored. `expires_at` is seven days after issuance. The message is sent after the transaction commits, through `EmailService`, as `FRONTEND_URL/invitations/accept?token=…`. Logs record a fixed acceptance line or the error name. They do not record the token, the recipient, or the message body. If the provider rejects the message, the API revokes that still-pending row and returns HTTP 503 `Invitation email could not be sent.` It does not return 201. If that follow-up revoke also fails, the response is still 503 and the pending row can remain; the token was not emailed, and the owner can revoke it from the list. A crash after commit and before the provider accepts the message leaves the same pending row and sends no mail.
+
+Creation is limited to 20 requests per hour per authenticated user id in process memory (`InvitationRateLimitService`). The bucket resets on restart, is not shared across instances, keeps at most 10,000 keys, and does not read `X-Forwarded-For`. HTTP 429 uses one body. This is a basic brake, not a multi-instance control.
+
+`POST /api/rooms/invitations/accept` takes `{ "token" }` from the signed-in user. The handler locks that user, checks `disabled_at`, locks the room, then locks the invitation row, and reads the invitation again. A missing, malformed, revoked, already accepted, or mismatched email returns HTTP 400 `Invitation is invalid or has expired.` An unverified matching email returns that same body and does not consume the row, so the person can accept after verification. A `PENDING` row past `expires_at` is marked `EXPIRED` and then rejected; that write commits before the 400, so it does not roll back. A disabled account is HTTP 401 and does not consume the row.
+
+Acceptance inserts one `room_members` row with `granted_role` and sets the invitation to `ACCEPTED` with `accepted_at` and `accepted_by_id` in the same transaction. If a membership row already exists, the second insert is not kept and the existing role is not upgraded. A repeated token sees `ACCEPTED` and does not create another membership. Two accepts of one token serialize on the user row and then the invitation row. Accept and revoke serialize on the room row and then the invitation row: one of them commits, and the waiter observes the new status. The room then appears in `GET /api/rooms?scope=shared` with `myRole` taken from the membership.
+
+Lock order for these writes is the acting user, then the room, then the invitation rows. They do not take the global admin advisory lock. Other user rows are not locked: membership changes are serialized by the room row. After the user lock, the handler checks that the account still exists and `disabled_at` is empty.
+
+The in-memory double records these lock keys, the partial one-pending invitation rule, and the owner-only invitation check inside this process. It does not execute PostgreSQL `FOR UPDATE`, `room_members_not_owner_trg`, `room_invitations_owner_only_trg`, or `room_invitations_status_chk`. `npm run test:integration:db` includes those checks when the integration database variables above are set. Without them the command skips and is not a PostgreSQL run.

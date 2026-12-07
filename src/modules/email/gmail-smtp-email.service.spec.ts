@@ -9,6 +9,7 @@ import {
   SMTP_SOCKET_TIMEOUT_MS,
 } from './gmail-transport.js';
 import { composePasswordResetEmail } from './password-reset-email.js';
+import { composeRoomInvitationEmail } from './room-invitation-email.js';
 import { composeVerificationEmail } from './verification-email.js';
 
 const sendMail = vi.hoisted(() => vi.fn());
@@ -170,6 +171,38 @@ describe('GmailSmtpEmailService', () => {
     expect(logged()).toContain('Gmail SMTP accepted a password reset message');
     expect(logged()).not.toContain(RAW_TOKEN);
     expect(logged()).not.toContain(APP_PASSWORD);
+    expect(logged()).not.toContain('john@example.com');
+  });
+
+  it('sends a room invitation without logging the token', async () => {
+    const expected = composeRoomInvitationEmail({
+      from: 'Pacificvido <owner@gmail.com>',
+      frontendUrl: 'http://localhost:3001',
+      to: messageInput.to,
+      inviterDisplayName: messageInput.displayName,
+      roomTitle: 'Training <script>',
+      grantedRole: 'VIEWER',
+      rawToken: RAW_TOKEN,
+    });
+
+    await new GmailSmtpEmailService(configOf()).sendRoomInvitation({
+      to: messageInput.to,
+      inviterDisplayName: messageInput.displayName,
+      roomTitle: 'Training <script>',
+      grantedRole: 'VIEWER',
+      rawToken: RAW_TOKEN,
+    });
+
+    expect(sendMail).toHaveBeenCalledWith({
+      from: expected.from,
+      to: expected.to,
+      subject: expected.subject,
+      text: expected.text,
+      html: expected.html,
+    });
+    expect(expected.html).not.toContain('<script>');
+    expect(logged()).toContain('Gmail SMTP accepted a room invitation message');
+    expect(logged()).not.toContain(RAW_TOKEN);
     expect(logged()).not.toContain('john@example.com');
   });
 

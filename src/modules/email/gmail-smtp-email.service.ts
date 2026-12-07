@@ -6,6 +6,7 @@ import { mailboxMatches } from '../../config/env.validation.js';
 import { EmailService } from './email.service.js';
 import { buildGmailTransportOptions } from './gmail-transport.js';
 import { PASSWORD_RESET_SUBJECT } from './password-reset-email.js';
+import { ROOM_INVITATION_SUBJECT } from './room-invitation-email.js';
 import { classifySmtpFailure } from './smtp-failure.js';
 import type { VerificationEmailContent } from './verification-email.js';
 
@@ -73,11 +74,7 @@ export class GmailSmtpEmailService extends EmailService {
     } catch (error: unknown) {
       throw classifySmtpFailure(error);
     }
-    this.logger.log(
-      message.subject === PASSWORD_RESET_SUBJECT
-        ? 'Gmail SMTP accepted a password reset message'
-        : GMAIL_ACCEPTED_LOG,
-    );
+    this.logger.log(gmailAcceptanceLog(message.subject));
   }
 
   private transport(): SmtpClient {
@@ -107,6 +104,16 @@ export class GmailSmtpEmailService extends EmailService {
       this.logger.warn(GMAIL_SENDER_ALIAS_WARNING);
     }
   }
+}
+
+function gmailAcceptanceLog(subject: string): string {
+  if (subject === PASSWORD_RESET_SUBJECT) {
+    return 'Gmail SMTP accepted a password reset message';
+  }
+  if (subject === ROOM_INVITATION_SUBJECT) {
+    return 'Gmail SMTP accepted a room invitation message';
+  }
+  return GMAIL_ACCEPTED_LOG;
 }
 
 function openTransport(options: SMTPTransportOptions): SmtpClient {
