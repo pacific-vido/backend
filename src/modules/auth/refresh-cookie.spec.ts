@@ -9,16 +9,25 @@ import {
 } from './refresh-cookie.js';
 
 describe('refresh cookies', () => {
-  it('keeps the refresh cookie httpOnly, lax, and secure only in production', () => {
+  it('uses a partitioned cross-site cookie in production and lax on localhost', () => {
     expect(refreshCookieOptions('production')).toEqual({
       httpOnly: true,
       secure: true,
-      sameSite: 'lax',
+      sameSite: 'none',
+      partitioned: true,
       path: REFRESH_COOKIE_PATH,
       maxAge: REFRESH_TTL_MS,
     });
-    expect(refreshCookieOptions('development').secure).toBe(false);
+    expect(refreshCookieOptions('development')).toEqual({
+      httpOnly: true,
+      secure: false,
+      sameSite: 'lax',
+      partitioned: false,
+      path: REFRESH_COOKIE_PATH,
+      maxAge: REFRESH_TTL_MS,
+    });
     expect(refreshCookieOptions('test').sameSite).toBe('lax');
+    expect(refreshCookieOptions('test').partitioned).toBe(false);
   });
 
   it('reads only the refresh cookie and rejects a broken encoding', () => {
