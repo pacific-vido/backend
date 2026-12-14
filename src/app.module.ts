@@ -9,7 +9,9 @@ import { AuthModule } from './modules/auth/auth.module.js';
 import { AdminModule } from './modules/admin/admin.module.js';
 import { HealthModule } from './modules/health/health.module.js';
 import { RoomsModule } from './modules/rooms/rooms.module.js';
+import { StorageModule } from './modules/storage/storage.module.js';
 import { UsersModule } from './modules/users/users.module.js';
+import { VideosModule } from './modules/videos/videos.module.js';
 
 @Module({
   imports: [
@@ -20,11 +22,13 @@ import { UsersModule } from './modules/users/users.module.js';
       validate: validateEnv,
     }),
     DatabaseModule,
+    StorageModule,
     HealthModule,
     AuthModule,
     UsersModule,
     AdminModule,
     RoomsModule,
+    VideosModule,
   ],
   providers: [
     {

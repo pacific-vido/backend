@@ -22,7 +22,10 @@ void bootstrap().catch((error: unknown) => {
     error instanceof Error ? error.message : 'Application failed to start';
   const safeMessage = message
     .replace(/postgres(?:ql)?:\/\/\S+/gi, '[redacted-database-url]')
-    .replace(/smtps?:\/\/\S+/gi, '[redacted-smtp-url]');
+    .replace(/smtps?:\/\/\S+/gi, '[redacted-smtp-url]')
+    .replace(/https?:\/\/\S*r2\.cloudflarestorage\.com\S*/gi, '[redacted-r2-url]')
+    .replace(/X-Amz-Signature=[^&\s]+/gi, 'X-Amz-Signature=[redacted]')
+    .replace(/X-Amz-Credential=[^&\s]+/gi, 'X-Amz-Credential=[redacted]');
   console.error(safeMessage);
   process.exit(1);
 });

@@ -8,6 +8,6 @@ export function configureHttp(app: INestApplication): void {
     origin: allowedFrontendOrigin(frontendUrl),
     credentials: true,
     methods: ['GET', 'HEAD', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Authorization', 'Content-Type'],
+    allowedHeaders: ['Authorization', 'Content-Type', 'Idempotency-Key'],
   });
 }

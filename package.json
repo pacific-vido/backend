@@ -20,6 +20,7 @@
     "email:verify": "nest build && node dist/modules/email/verify-smtp.js",
     "admin:bootstrap": "nest build && node dist/cli/bootstrap-super-admin.js",
     "test:integration:db": "vitest run --config ./vitest.config.integration.ts",
+    "test:integration:r2": "vitest run --config ./vitest.config.r2.ts",
     "lint": "oxlint --type-aware src/ test/",
     "test": "vitest run",
     "test:watch": "vitest",
@@ -31,6 +32,8 @@
     "prisma:migrate:deploy": "prisma migrate deploy"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1189.0",
+    "@aws-sdk/s3-request-presigner": "^3.1189.0",
     "@nestjs/common": "^12.0.1",
     "@nestjs/config": "^12.1.1",
     "@nestjs/core": "^12.0.1",

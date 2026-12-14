@@ -1,6 +1,6 @@
-// MVP schema from docs/database-design.md.
+// MVP schema from docs/database-design.md, plus the upload foundation.
 // CHECK constraints, triggers, and three composite foreign keys are not
-// representable here. They are added later by a SQL migration.
+// representable here. They are added by SQL migrations.
 
 generator client {
   provider        = "prisma-client"
@@ -36,6 +36,29 @@ enum VideoProcessingStatus {
   FAILED
 
   @@map("video_processing_status")
+}
+
+enum VideoUploadSessionStatus {
+  INITIALIZING
+  OPEN
+  COMPLETING
+  COMPLETED
+  ABORTING
+  ABORTED
+  EXPIRED
+  FAILED
+
+  @@map("video_upload_session_status")
+}
+
+enum VideoProcessingJobStatus {
+  PENDING
+  RUNNING
+  SUCCEEDED
+  FAILED
+  CANCELLED
+
+  @@map("video_processing_job_status")
 }
 
 enum VideoModerationStatus {
@@ -126,7 +149,8 @@ model User {
   bookmarks           VideoBookmark[]
   likes               VideoLike[]
   views               VideoView[]
-  moderationActions   VideoModerationAction[]
+  moderationActions       VideoModerationAction[]
+  initiatedUploadSessions VideoUploadSession[]
 
   @@map("users")
 }
@@ -175,6 +199,8 @@ model Video {
   likes             VideoLike[]
   views             VideoView[]
   moderationActions VideoModerationAction[]
+  uploadSessions    VideoUploadSession[]
+  processingJobs    VideoProcessingJob[]
 
   @@index([ownerId], map: "videos_owner_id_idx")
   @@index([publishedAt, createdAt, id], map: "videos_public_feed_idx", where: raw("visibility = 'PUBLIC' AND processing_status = 'READY' AND listed_in_feed = true AND moderation_status = 'CLEAR' AND deleted_at IS NULL"))
@@ -196,7 +222,8 @@ model VideoFile {
   durationMs Int?          @map("duration_ms")
   createdAt  DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
 
-  video Video @relation(fields: [videoId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  video          Video                @relation(fields: [videoId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  processingJobs VideoProcessingJob[]
 
   @@unique([bucket, storageKey], map: "video_files_bucket_storage_key_key")
   @@unique([videoId], map: "video_files_one_original_key", where: raw("kind = 'ORIGINAL'"))
@@ -204,6 +231,74 @@ model VideoFile {
   @@unique([videoId], map: "video_files_one_poster_key", where: raw("kind = 'POSTER'"))
   @@index([videoId, kind], map: "video_files_video_id_kind_idx")
   @@map("video_files")
+}
+
+/// Upload lifecycle for one original. CHECK constraints and triggers are SQL.
+model VideoUploadSession {
+  id               String                   @id @default(uuid()) @db.Uuid
+  videoId          String                   @map("video_id") @db.Uuid
+  initiatedById    String                   @map("initiated_by_id") @db.Uuid
+  idempotencyKey   String?                  @map("idempotency_key") @db.Uuid
+  requestHash      String?                  @map("request_hash")
+  status           VideoUploadSessionStatus @default(INITIALIZING)
+  bucket           String
+  storageKey       String                   @map("storage_key")
+  uploadId         String?                  @map("upload_id")
+  declaredByteSize BigInt                   @map("declared_byte_size") @db.BigInt
+  partSizeBytes    Int                      @map("part_size_bytes")
+  partCount        Int                      @map("part_count")
+  mimeType         String                   @map("mime_type")
+  fileFingerprint  String                   @map("file_fingerprint")
+  expiresAt        DateTime                 @map("expires_at") @db.Timestamptz(6)
+  fence            Int                      @default(0)
+  operationId      String?                  @map("operation_id") @db.Uuid
+  leaseUntil       DateTime?                @map("lease_until") @db.Timestamptz(6)
+  errorCode        String?                  @map("error_code")
+  createdAt        DateTime                 @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime                 @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  resolvedAt       DateTime?                @map("resolved_at") @db.Timestamptz(6)
+
+  video       Video @relation(fields: [videoId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  initiatedBy User  @relation(fields: [initiatedById], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@unique([videoId], map: "video_upload_sessions_one_active_video_key", where: raw("status = 'INITIALIZING' OR status = 'OPEN' OR status = 'COMPLETING' OR status = 'ABORTING'"))
+  @@unique([initiatedById, idempotencyKey], map: "video_upload_sessions_idempotency_key", where: raw("idempotency_key IS NOT NULL"))
+  @@unique([bucket, storageKey], map: "video_upload_sessions_bucket_storage_key_key")
+  @@unique([uploadId], map: "video_upload_sessions_upload_id_key", where: raw("upload_id IS NOT NULL"))
+  @@index([updatedAt], map: "video_upload_sessions_initializing_updated_at_idx", where: raw("status = 'INITIALIZING'"))
+  @@index([expiresAt], map: "video_upload_sessions_open_expires_at_idx", where: raw("status = 'OPEN'"))
+  @@index([leaseUntil], map: "video_upload_sessions_operation_lease_idx", where: raw("status = 'COMPLETING' OR status = 'ABORTING'"))
+  @@index([initiatedById], map: "video_upload_sessions_active_initiated_by_idx", where: raw("status = 'INITIALIZING' OR status = 'OPEN' OR status = 'COMPLETING' OR status = 'ABORTING'"))
+  @@index([videoId, createdAt], map: "video_upload_sessions_video_id_created_at_idx")
+  @@map("video_upload_sessions")
+}
+
+/// PostgreSQL work queue for derivative processing. CHECK constraints and triggers are SQL.
+model VideoProcessingJob {
+  id            String                   @id @default(uuid()) @db.Uuid
+  videoId       String                   @map("video_id") @db.Uuid
+  sourceFileId  String                   @map("source_file_id") @db.Uuid
+  status        VideoProcessingJobStatus @default(PENDING)
+  attempts      Int                      @default(0)
+  maxAttempts   Int                      @default(3) @map("max_attempts")
+  runAfter      DateTime                 @default(now()) @map("run_after") @db.Timestamptz(6)
+  leaseUntil    DateTime?                @map("lease_until") @db.Timestamptz(6)
+  lockedBy      String?                  @map("locked_by")
+  fence         Int                      @default(0)
+  permanent     Boolean                  @default(false)
+  lastErrorCode String?                  @map("last_error_code")
+  createdAt     DateTime                 @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime                 @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  finishedAt    DateTime?                @map("finished_at") @db.Timestamptz(6)
+
+  video      Video     @relation(fields: [videoId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  sourceFile VideoFile @relation(fields: [sourceFileId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  @@unique([videoId], map: "video_processing_jobs_one_active_video_key", where: raw("status = 'PENDING' OR status = 'RUNNING'"))
+  @@index([runAfter, id], map: "video_processing_jobs_pending_run_after_idx", where: raw("status = 'PENDING'"))
+  @@index([leaseUntil], map: "video_processing_jobs_running_lease_until_idx", where: raw("status = 'RUNNING'"))
+  @@index([videoId, createdAt], map: "video_processing_jobs_video_id_created_at_idx")
+  @@map("video_processing_jobs")
 }
 
 model Room {

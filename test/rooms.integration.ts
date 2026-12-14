@@ -190,8 +190,18 @@ describe.skipIf(ready === undefined)('PostgreSQL rooms', () => {
     await prisma.videoLike.create({
       data: { userId: ownerId, videoId: video.id },
     });
+    await expect(
+      prisma.videoView.create({
+        data: { videoId: video.id, userId: ownerId },
+      }),
+    ).rejects.toThrow(/owner views are not counted/);
+    expect(
+      await prisma.videoView.count({
+        where: { videoId: video.id, userId: ownerId },
+      }),
+    ).toBe(0);
     const view = await prisma.videoView.create({
-      data: { videoId: video.id, userId: ownerId },
+      data: { videoId: video.id, userId: memberId },
       select: { id: true },
     });
     const moderation = await prisma.videoModerationAction.create({

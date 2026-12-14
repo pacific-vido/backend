@@ -55,7 +55,12 @@ describe('JwtAccessService', () => {
       new Date(Date.now() - 16 * 60 * 1000),
     );
     const valid = await jwt.sign(userId, familyId, new Date());
-    const tampered = `${valid.slice(0, -1)}${valid.endsWith('a') ? 'b' : 'a'}`;
+    const [header, body, signature] = valid.split('.');
+    if (signature === undefined || signature.length < 2) {
+      throw new Error('Access token signature is missing');
+    }
+    const flipped = signature[0] === 'A' ? 'B' : 'A';
+    const tampered = `${header}.${body}.${flipped}${signature.slice(1)}`;
     const otherKey = await service(`${TEST_JWT_SECRET}-other-key`).sign(
       userId,
       familyId,

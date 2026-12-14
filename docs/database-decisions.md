@@ -87,3 +87,19 @@
 - Таблица `user_role_changes`, передача владения, восстановление мягко удалённого видео, удаление аккаунта.
 - Реализация sweeper, который через 30 дней физически удаляет мягко удалённые объекты. Политика срока принята редакцией DB-109 от 2026-12-07. Ключи сохранены через `ON DELETE RESTRICT` у `video_files`.
 - Категории видео и процент обработки.
+
+## PV-VIDEO-005, 2026-12-10
+
+Новых номеров DB нет и Accepted-строки выше не переписывались. DB-016 остаётся правилом: частичные индексы живут в схеме Prisma, `CHECK` и триггеры — в SQL.
+
+Миграция `20261210191000_video_upload_and_processing_foundation` добавляет только `video_upload_session_status`, `video_processing_job_status`, `video_upload_sessions` и `video_processing_jobs`, их FK `ON DELETE RESTRICT`, `CHECK`, частичные индексы и три функции `video_upload_sessions_owner`, `video_processing_jobs_original`, `videos_processing_files`. Колонки `videos` и `video_files` не меняются. `CANCELLED` не входит в `video_processing_status`.
+
+Файл миграции есть в репозитории. На момент PV-VIDEO-005 он ещё не был применён к production: проверка 2026-12-10 не подтвердила восстановимый snapshot, а изолированный прогон шёл не в Docker. Применение записано в разделе PV-VIDEO-005.2. Подробности колонок, индексов и проверок — в [video-upload-storage.md](video-upload-storage.md).
+
+## PV-VIDEO-005.2, 2026-12-11
+
+Новых номеров DB нет. Правило подсчёта просмотров, триггер `video_views_record_rules` и `CHECK` MIME не менялись. `file_fingerprint` остаётся обязательным для будущего Upload API. Этот API принимает только `video/mp4`, `video/quicktime` и `video/webm`. Более узкий `CHECK` не добавлялся.
+
+Пользователь явно решил применить текущую миграцию к существующей production PostgreSQL без `pg_dump`, без Railway Snapshot и без проверки восстановления. Отсутствие backup не блокировало этот этап. `npx prisma migrate deploy` выполнен один раз против базы `railway` на `shinkansen.proxy.rlwy.net:38314`, PostgreSQL 18.7, `server_encoding = UTF8`. Запись завершена в `2026-12-11T04:26:41.594Z`. Контрольная сумма `8d8923ea2ea81b36c078f35a52ebc3cc5499be417c97eb1d18a30f313de06042` совпала с файлом. `prisma db push`, `migrate reset`, `migrate dev` и `migrate resolve` не использовались. Diff, который снимает три составных FK, не применялся.
+
+После применения в базе три миграции, 18 прикладных таблиц, 12 enum, 57 `CHECK`, 37 внешних ключей и 21 триггер. Новые таблицы пусты. Счётчики прежних таблиц не изменились. Это не замена резервной копии: содержимое строк отдельно не копировалось. Откат DDL сам не выполняется.

@@ -33,6 +33,7 @@ describe('validateEnv', () => {
       EMAIL_FROM: 'noreply@example.com',
       EMAIL_PROVIDER: 'log',
       JWT_SECRET: TEST_JWT_SECRET,
+      r2: null,
     });
   });
 
@@ -132,6 +133,7 @@ describe('validateEnv', () => {
       SMTP_USER: 'owner@gmail.com',
       SMTP_PASSWORD: 'app-password-value',
       JWT_SECRET: TEST_JWT_SECRET,
+      r2: null,
     });
   });
 
@@ -253,6 +255,157 @@ describe('validateEnv', () => {
     expect(placeholderMessage).not.toContain(placeholder);
   });
 
+  it('leaves storage disabled when every R2 variable is empty', () => {
+    expect(
+      validateEnv({
+        ...validConfig,
+        R2_ACCOUNT_ID: '',
+        R2_ACCESS_KEY_ID: '   ',
+        R2_SECRET_ACCESS_KEY: '',
+        R2_BUCKET: undefined,
+        R2_ENDPOINT: '',
+      }).r2,
+    ).toBeNull();
+  });
+
+  it('accepts a complete development R2 configuration', () => {
+    const accountId = '0123456789abcdef0123456789abcdef';
+    const r2 = validateEnv({
+      ...validConfig,
+      NODE_ENV: 'development',
+      ...r2Config(accountId, 'pacificvido-dev-videos'),
+    }).r2;
+
+    expect(r2).toEqual({
+      R2_ACCOUNT_ID: accountId,
+      R2_ACCESS_KEY_ID: 'r2testaccesskey0123456789abcd',
+      R2_SECRET_ACCESS_KEY: 'r2-test-secret-value-0123456789abcd',
+      R2_BUCKET: 'pacificvido-dev-videos',
+      R2_ENDPOINT: `https://${accountId}.r2.cloudflarestorage.com`,
+    });
+  });
+
+  it('accepts the production bucket only in production', () => {
+    const accountId = 'fedcba9876543210fedcba9876543210';
+    expect(
+      validateEnv({
+        ...gmailConfig,
+        NODE_ENV: 'production',
+        FRONTEND_URL: 'https://pacificvido.example',
+        ...r2Config(accountId, 'pacificvido-prod-videos'),
+      }).r2?.R2_BUCKET,
+    ).toBe('pacificvido-prod-videos');
+  });
+
+  it('rejects a partial R2 configuration without echoing secrets', () => {
+    const secret = 'super-secret-r2-value-0123456789abcd';
+
+    expect.assertions(4);
+    try {
+      validateEnv({
+        ...validConfig,
+        R2_BUCKET: secret,
+        R2_SECRET_ACCESS_KEY: secret,
+      });
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : '';
+      expect(message).toContain('R2 configuration is incomplete');
+      expect(message).toContain('R2_ACCOUNT_ID');
+      expect(message).toContain('R2_ENDPOINT');
+      expect(message).not.toContain(secret);
+    }
+  });
+
+  it('rejects an endpoint that is not https or belongs to another account', () => {
+    const accountId = '0123456789abcdef0123456789abcdef';
+    const otherAccount = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const leaked = 'super-secret-userinfo';
+
+    expect(() =>
+      validateEnv({
+        ...validConfig,
+        ...r2Config(accountId, 'pacificvido-dev-videos'),
+        R2_ENDPOINT: `http://${accountId}.r2.cloudflarestorage.com`,
+      }),
+    ).toThrow('R2_ENDPOINT must be an https URL');
+
+    let endpointMessage = '';
+    try {
+      validateEnv({
+        ...validConfig,
+        ...r2Config(accountId, 'pacificvido-dev-videos'),
+        R2_ENDPOINT: `https://${leaked}:password@${otherAccount}.r2.cloudflarestorage.com/extra?token=${leaked}`,
+      });
+    } catch (error: unknown) {
+      endpointMessage = error instanceof Error ? error.message : '';
+    }
+    expect(endpointMessage).toContain(
+      'R2_ENDPOINT must not include credentials, a port, a path, or a query',
+    );
+    expect(endpointMessage).not.toContain(leaked);
+    expect(endpointMessage).not.toContain(otherAccount);
+
+    expect(() =>
+      validateEnv({
+        ...validConfig,
+        ...r2Config(accountId, 'pacificvido-dev-videos'),
+        R2_ENDPOINT: `https://${otherAccount}.r2.cloudflarestorage.com`,
+      }),
+    ).toThrow('R2_ENDPOINT does not match R2_ACCOUNT_ID');
+  });
+
+  it('rejects a bucket from the other environment without echoing it', () => {
+    const accountId = '0123456789abcdef0123456789abcdef';
+    const secret = 'r2-test-secret-value-0123456789abcd';
+    let bucketMessage = '';
+    try {
+      validateEnv({
+        ...validConfig,
+        NODE_ENV: 'development',
+        ...r2Config(accountId, 'pacificvido-prod-videos'),
+      });
+    } catch (error: unknown) {
+      bucketMessage = error instanceof Error ? error.message : '';
+    }
+    expect(bucketMessage).toContain('R2_BUCKET does not match NODE_ENV');
+    expect(bucketMessage).not.toContain('pacificvido-prod-videos');
+    expect(bucketMessage).not.toContain(secret);
+
+    expect(() =>
+      validateEnv({
+        ...validConfig,
+        NODE_ENV: 'test',
+        ...r2Config(accountId, 'pacificvido-prod-videos'),
+      }),
+    ).toThrow('R2_BUCKET does not match NODE_ENV');
+
+    expect(() =>
+      validateEnv({
+        ...gmailConfig,
+        NODE_ENV: 'production',
+        FRONTEND_URL: 'https://pacificvido.example',
+        ...r2Config(accountId, 'pacificvido-dev-videos'),
+      }),
+    ).toThrow('R2_BUCKET does not match NODE_ENV');
+  });
+
+  it('rejects an invalid account id without echoing it', () => {
+    const accountId = 'not-a-cloudflare-account';
+
+    expect.assertions(2);
+    try {
+      validateEnv({
+        ...validConfig,
+        ...r2Config('0123456789abcdef0123456789abcdef', 'pacificvido-dev-videos'),
+        R2_ACCOUNT_ID: accountId,
+      });
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : '';
+      expect(message).toContain('R2_ACCOUNT_ID is invalid');
+      expect(message).not.toContain(accountId);
+    }
+  });
+
   it('matches the display-name sender with the SMTP account', () => {
     expect(
       mailboxMatches('Pacificvido <Owner@Gmail.com>', 'owner@gmail.com'),
@@ -262,3 +415,13 @@ describe('validateEnv', () => {
     ).toBe(false);
   });
 });
+
+function r2Config(accountId: string, bucket: string) {
+  return {
+    R2_ACCOUNT_ID: accountId,
+    R2_ACCESS_KEY_ID: 'r2testaccesskey0123456789abcd',
+    R2_SECRET_ACCESS_KEY: 'r2-test-secret-value-0123456789abcd',
+    R2_BUCKET: bucket,
+    R2_ENDPOINT: `https://${accountId}.r2.cloudflarestorage.com`,
+  };
+}
