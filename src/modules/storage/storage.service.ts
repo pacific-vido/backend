@@ -18,9 +18,13 @@ import {
 } from './storage-key.factory.js';
 import type { ObjectStorageClient } from './storage.client.js';
 import {
+  DERIVATIVE_ATTEMPT_METADATA_KEY,
+  DERIVATIVE_FENCE_METADATA_KEY,
+  DERIVATIVE_JOB_METADATA_KEY,
   DEV_VIDEO_BUCKET,
   ETAG_MAX_LENGTH,
   LIST_PAGE_SIZE,
+  MAX_ATTEMPT_NUMBER,
   MAX_LIST_PAGES,
   MAX_PART_NUMBER,
   MIN_PART_NUMBER,
@@ -37,6 +41,7 @@ import {
   classifyStorageFailure,
   isStorageError,
 } from './storage.errors.js';
+import type { DerivativeObjectMetadata } from './storage.types.js';
 import type {
   AbortMultipartUploadInput,
   AbortMultipartUploadResult,
@@ -398,6 +403,7 @@ export class StorageService {
           lastModified:
             record.LastModified instanceof Date ? record.LastModified : null,
           sessionId: readSessionMetadata(record),
+          derivative: readDerivativeMetadata(record),
         };
       } catch (error: unknown) {
         if (
@@ -448,6 +454,7 @@ export class StorageService {
       const mimeType = this.readMimeType(input.mimeType);
       const contentLength = readByteCount(input.contentLength);
       assertPutBody(input.body, contentLength);
+      const metadata = readDerivativeInput(input.derivative);
       this.throwIfAborted(input.abortSignal, 'putObject');
       const output = await this.sendOnce(
         'putObject',
@@ -460,6 +467,7 @@ export class StorageService {
           Body: input.body,
           ContentType: mimeType,
           ContentLength: contentLength,
+          ...(metadata === undefined ? {} : { Metadata: metadata }),
         }),
       );
       const record = asRecord(output, 'putObject', 'mutation');
@@ -909,6 +917,63 @@ function readSessionId(value: string): string {
     throw new StorageError(StorageErrorCode.INVALID_REQUEST, 'sessionId');
   }
   return value.toLowerCase();
+}
+
+function readDerivativeInput(
+  value: PutObjectInput['derivative'],
+): Record<string, string> | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (!SESSION_ID.test(value.jobId)) {
+    throw new StorageError(StorageErrorCode.INVALID_REQUEST, 'putObject');
+  }
+  if (
+    !Number.isInteger(value.attempt) ||
+    value.attempt < 1 ||
+    value.attempt > MAX_ATTEMPT_NUMBER ||
+    !Number.isInteger(value.fence) ||
+    value.fence < 0 ||
+    value.fence > 1_000_000
+  ) {
+    throw new StorageError(StorageErrorCode.INVALID_REQUEST, 'putObject');
+  }
+  return {
+    [DERIVATIVE_JOB_METADATA_KEY]: value.jobId.toLowerCase(),
+    [DERIVATIVE_ATTEMPT_METADATA_KEY]: String(value.attempt),
+    [DERIVATIVE_FENCE_METADATA_KEY]: String(value.fence),
+  };
+}
+
+function readDerivativeMetadata(
+  record: Record<string, unknown>,
+): DerivativeObjectMetadata | null {
+  const metadata = record.Metadata;
+  if (typeof metadata !== 'object' || metadata === null || Array.isArray(metadata)) {
+    return null;
+  }
+  const values = new Map<string, string>();
+  for (const [key, value] of Object.entries(metadata)) {
+    if (typeof value === 'string') {
+      values.set(key.toLowerCase(), value.trim());
+    }
+  }
+  const jobId = values.get(DERIVATIVE_JOB_METADATA_KEY) ?? '';
+  const attempt = Number(values.get(DERIVATIVE_ATTEMPT_METADATA_KEY));
+  const fence = Number(values.get(DERIVATIVE_FENCE_METADATA_KEY));
+  if (!SESSION_ID.test(jobId)) {
+    return null;
+  }
+  if (
+    !Number.isInteger(attempt) ||
+    attempt < 1 ||
+    attempt > MAX_ATTEMPT_NUMBER ||
+    !Number.isInteger(fence) ||
+    fence < 0
+  ) {
+    return null;
+  }
+  return { jobId: jobId.toLowerCase(), attempt, fence };
 }
 
 /**

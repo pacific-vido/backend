@@ -204,6 +204,7 @@ export class FakeObjectStorage {
       etag: object.etag,
       lastModified: new Date('2026-12-14T12:00:00.000Z'),
       sessionId: object.sessionId,
+      derivative: null,
     };
   }
 

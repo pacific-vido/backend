@@ -8,6 +8,12 @@ export default defineConfig({
     globals: true,
     root: './',
     include: ['**/*.spec.ts'],
+    exclude: [
+      '**/node_modules/**',
+      '**/dist/**',
+      '**/.git/**',
+      '**/*.ffmpeg.spec.ts',
+    ],
     env: {
       NODE_ENV: 'test',
       PORT: '3000',

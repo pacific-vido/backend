@@ -1,0 +1,55 @@
+# Future Railway worker image. railway.json still builds the API with Railpack.
+# This image was not built in PV-VIDEO-008.4: Docker is not available on the
+# development machine. NODE_ENV=production keeps the development pipeline off
+# until the service overrides it. It does not activate production processing.
+FROM node:24.19.0-bookworm-slim AS build
+
+WORKDIR /app
+# prisma generate reads DATABASE_URL and does not connect. This value is not a credential.
+ENV DATABASE_URL=postgresql://build:unused@127.0.0.1:5432/build
+
+COPY package.json package-lock.json ./
+COPY prisma ./prisma
+COPY prisma7.config.ts nest-cli.json tsconfig.json tsconfig.build.json ./
+COPY src ./src
+
+RUN npm ci && npm run build && npm prune --omit=dev
+
+FROM node:24.19.0-bookworm-slim AS runtime
+
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends ffmpeg \
+  && ffmpeg -hide_banner -encoders | grep -q libx264 \
+  && ffmpeg -hide_banner -encoders | grep -q libwebp \
+  && ffmpeg -hide_banner -encoders | grep -qw aac \
+  && ffmpeg -hide_banner -filters | grep -qw scale \
+  && ffmpeg -hide_banner -filters | grep -qw fps \
+  && ffmpeg -hide_banner -filters | grep -qw format \
+  && ffmpeg -hide_banner -muxers | grep -qw mp4 \
+  && ffmpeg -hide_banner -demuxers | grep -qw mov \
+  && ffmpeg -hide_banner -demuxers | grep -qw matroska \
+  && ffmpeg -hide_banner -protocols | grep -qw file \
+  && ffprobe -hide_banner -version \
+  && rm -rf /var/lib/apt/lists/* \
+  && mkdir -p /tmp/pacificvido-worker \
+  && chown node:node /tmp/pacificvido-worker
+
+WORKDIR /app
+COPY --from=build --chown=node:node /app/dist ./dist
+COPY --from=build --chown=node:node /app/node_modules ./node_modules
+COPY --from=build --chown=node:node /app/package.json ./package.json
+
+USER node
+ENV NODE_ENV=production
+ENV WORKER_LISTEN_HOST=0.0.0.0
+ENV WORKER_PORT=3010
+ENV VIDEO_TEMP_DIR=/tmp/pacificvido-worker
+ENV FFMPEG_PATH=/usr/bin/ffmpeg
+ENV FFPROBE_PATH=/usr/bin/ffprobe
+# Preliminary cap for a 2 vCPU service. Not an Accepted encode setting.
+ENV FFMPEG_THREADS=2
+ENV WORKER_ORPHAN_SWEEP=off
+
+STOPSIGNAL SIGTERM
+EXPOSE 3010
+CMD ["node", "dist/worker.js"]

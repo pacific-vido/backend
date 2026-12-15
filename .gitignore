@@ -21,6 +21,7 @@ lerna-debug.log*
 # Tests
 /coverage
 /.nyc_output
+/test-results
 
 # IDEs and editors
 /.idea
@@ -49,6 +50,9 @@ lerna-debug.log*
 # temp directory
 .temp
 .tmp
+
+# Portable FFmpeg/FFprobe downloaded for local worker checks. Not committed.
+/tools/ffmpeg/
 
 # Runtime data
 pids

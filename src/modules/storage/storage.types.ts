@@ -107,6 +107,12 @@ export interface ListMultipartUploadsResult {
   readonly uploads: readonly ListedMultipartUpload[];
 }
 
+export interface DerivativeObjectMetadata {
+  readonly jobId: string;
+  readonly attempt: number;
+  readonly fence: number;
+}
+
 export interface HeadObjectInput extends StorageKeyInput, AbortSignalInput {}
 
 export type HeadObjectResult =
@@ -118,6 +124,8 @@ export type HeadObjectResult =
       readonly lastModified: Date | null;
       /** Session id from object metadata, or null when it is absent or not a UUID. */
       readonly sessionId: string | null;
+      /** Processing attempt identity, or null when the metadata is absent or invalid. */
+      readonly derivative: DerivativeObjectMetadata | null;
     }
   | {
       readonly exists: false;
@@ -136,6 +144,8 @@ export interface PutObjectInput extends StorageKeyInput, AbortSignalInput {
   body: Buffer | Readable;
   mimeType: string;
   contentLength: number;
+  /** Server job id, attempt, and fence. User strings are not accepted here. */
+  derivative?: DerivativeObjectMetadata;
 }
 
 export interface PutObjectResult {

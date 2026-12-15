@@ -22,6 +22,11 @@ export const PLAYBACK_URL_TTL_SECONDS = 300;
  */
 export const UPLOAD_SESSION_METADATA_KEY = 'pv-session';
 
+/** Server identity of one processing attempt. Values are not user input. */
+export const DERIVATIVE_JOB_METADATA_KEY = 'pv-job';
+export const DERIVATIVE_ATTEMPT_METADATA_KEY = 'pv-attempt';
+export const DERIVATIVE_FENCE_METADATA_KEY = 'pv-fence';
+
 /** Metadata calls: Head, List, Create, Abort, Delete. */
 export const METADATA_TIMEOUT_MS = 10_000;
 

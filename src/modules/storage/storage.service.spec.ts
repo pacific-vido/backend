@@ -372,6 +372,7 @@ describe('StorageService', () => {
       etag: '"abc"',
       lastModified: modified,
       sessionId: null,
+      derivative: null,
     });
     await expect(service.headObject({ storageKey: KEY })).resolves.toEqual({
       exists: false,

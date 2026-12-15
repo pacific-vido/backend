@@ -16,6 +16,7 @@ function head(overrides: {
     etag: overrides.etag === undefined ? '"object"' : overrides.etag,
     lastModified: null,
     sessionId: overrides.sessionId === undefined ? SESSION : overrides.sessionId,
+    derivative: null,
   };
 }
 

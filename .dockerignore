@@ -1,0 +1,12 @@
+.env
+.env.*
+!.env.example
+tools
+dist
+node_modules
+coverage
+.git
+*.log
+.tmp
+.temp
+src/generated

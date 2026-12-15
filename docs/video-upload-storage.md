@@ -2,7 +2,7 @@
 
 Нормативный документ PV-VIDEO-003 от 2026-12-07. Он фиксирует архитектуру, которую пользователь согласовал после PV-VIDEO-001 и PV-VIDEO-002. Журнал DB остаётся в [database-decisions.md](database-decisions.md). Правила уже существующих таблиц — в [database-design.md](database-design.md). Этот документ не заменяет их и не является разрешением менять схему, Railway или Cloudflare R2.
 
-`StorageModule` добавлен 2026-12-11 этапом PV-VIDEO-006. 2026-12-14 этап PV-VIDEO-007 добавил `VideosModule`: создание видео, upload sessions, presigned part URL, complete, abort, reconciliation и sweeper. Worker, FFmpeg, playback и производные файлы ещё не созданы. Успешная загрузка оставляет видео в `PROCESSING` и одну job `PENDING`. Фактические тела ответов записаны в [videos-api.md](videos-api.md). Development bucket `pacificvido-dev-videos` прошёл проверку multipart 2026-12-10; результат записан в [pv-video-004-preflight.md](pv-video-004-preflight.md). Тот же модуль повторно проверен на этом bucket 2026-12-11 и ещё раз 2026-12-14 через HTTP API. Production bucket не вызывался. Ресурсы Railway и FFmpeg на Railway не измерены.
+`StorageModule` добавлен 2026-12-11 этапом PV-VIDEO-006. 2026-12-14 этап PV-VIDEO-007 добавил `VideosModule`: создание видео, upload sessions, presigned part URL, complete, abort, reconciliation и sweeper. 2026-12-14 этап PV-VIDEO-008.1 добавил отдельный процесс Worker в инфраструктурном режиме: он не забирает `PENDING` jobs. Локальный FFmpeg 9.1 и предварительный профиль проверены на синтетических файлах; профиль не переведён в Accepted. Playback и публикация производных не реализованы. Подробности в [video-worker.md](video-worker.md). Успешная загрузка оставляет видео в `PROCESSING` и одну job `PENDING`. Фактические тела ответов записаны в [videos-api.md](videos-api.md). Development bucket `pacificvido-dev-videos` прошёл проверку multipart 2026-12-10; результат записан в [pv-video-004-preflight.md](pv-video-004-preflight.md). Тот же модуль повторно проверен на этом bucket 2026-12-11 и ещё раз 2026-12-14 через HTTP API. Production bucket не вызывался. Ресурсы Railway и FFmpeg на Railway не измерены.
 
 Миграция `prisma/migrations/20261210191000_video_upload_and_processing_foundation` подготовлена 2026-12-10 и проверена на отдельном локальном PostgreSQL 18.7, кодировка UTF-8, база `pacificvido_pg18_foundation_test` на `127.0.0.1:55432`. 2026-12-11 пользователь явно решил применить её к существующей production PostgreSQL без `pg_dump`, без Railway Snapshot и без проверки восстановления. Отсутствие резервной копии для этого этапа не было блокером. `npx prisma migrate deploy` выполнен один раз. `prisma migrate status` после этого сообщает, что схема актуальна и ожидающих миграций нет.
 
@@ -208,7 +208,7 @@ stateDiagram-v2
 
 Job: `PENDING` → `RUNNING` → `SUCCEEDED`, либо `RUNNING` → `PENDING`, если lease истёк и попытки остались, либо `RUNNING` → `FAILED`. Heartbeat продлевает `lease_until` только при своём `fence` и не увеличивает `attempts`. Устаревший fence не публикует `READY`.
 
-Порядок блокировок записи, обязательный и для API, и для будущего Worker: глобальный advisory lock администратора не берётся; строка пользователя-владельца; строка комнаты, только если транзакция пишет комнату или `room_videos`; строка видео; строка upload session, затем processing job, если нужны обе. Нельзя блокировать видео до пользователя, комнату до пользователя или job до видео. `SKIP LOCKED` может захватить только строку job и в этой транзакции не берёт пользователя, комнату или видео. Вызов R2 или FFmpeg внутри транзакции запрещён.
+Порядок блокировок записи, обязательный и для API, и для Worker: глобальный advisory lock администратора не берётся; строка пользователя-владельца; строка комнаты, только если транзакция пишет комнату или `room_videos`; строка видео; строка upload session, затем processing job, если нужны обе. Нельзя блокировать видео до пользователя, комнату до пользователя или job до видео. `SKIP LOCKED` может захватить только строку job и в этой транзакции не берёт пользователя, комнату или видео. Вызов R2 или FFmpeg внутри транзакции запрещён. PV-VIDEO-008.2 исполняет этот порядок для очереди: claim блокирует только job, а retry, failure, cancellation и recovery открывают новую транзакцию и берут пользователя, затем видео, затем job. Комнату очередь не блокирует, потому что room и `room_videos` не пишет. PV-VIDEO-008.3 ставит `SUCCEEDED` и `READY` той же короткой транзакцией после трёх подтверждённых объектов и не вызывает R2 внутри неё.
 
 Complete и abort:
 
@@ -218,7 +218,7 @@ Complete и abort:
 4. Если ответ R2 потерян, сессия остаётся в промежуточном статусе. Объект из-за неизвестного результата не удаляется. Следующий проход сверяет `ListParts`, `HeadObject` и строку `video_files`. На development R2 2026-12-10 успешный complete с недоставленным телом ответа выглядел так: `HeadObject` с ожидаемым размером, upload отсутствует в списке, повторный complete возвращает `NoSuchUpload`. Пока размер не подтверждён, сессия успешной не считается. `AbortMultipartUpload` после такого complete вернул 204 и объект не удалил, поэтому статус abort удаление не доказывает.
 5. PV-VIDEO-007.1, 2026-12-14: `CreateMultipartUpload` пишет metadata `pv-session` с id сессии. Совпадение размера само по себе объект не подтверждает, и клиентский `fileFingerprint` тоже. `ORIGINAL` регистрируется, только если metadata совпала с сессией или ETag совпал с ответом только что выполненного conditional complete. Иначе сессия остаётся `COMPLETING` или `ABORTING`, объект не удаляется и резерв квоты не снимается. Подтверждённый при abort объект по-прежнему даёт `FAILED` / `ABORT_OBJECT_REMAINS`, `ORIGINAL`, видео `FAILED` и без job.
 
-`READY` записывается одной транзакцией вместе с метаданными rendition, thumbnail и poster и только если `HeadObject` подтвердил все три обязательных объекта, fence актуален, job ещё `RUNNING`, видео не удалено. Частичный набор производных `READY` не ставит.
+`READY` записывается одной транзакцией вместе с метаданными rendition, thumbnail и poster и только если `HeadObject` подтвердил все три обязательных объекта, fence актуален, job ещё `RUNNING`, видео не удалено. Частичный набор производных `READY` не ставит. PV-VIDEO-008.3 делает это в `ProcessingPublicationService`: три `VideoFile`, затем job `SUCCEEDED`, затем видео `READY`. Metadata производных — `pv-job`, `pv-attempt`, `pv-fence`. Совпадение размера без неё объект не публикует. Неизвестный результат commit объекты не удаляет. Оригинал и его квота не снимаются. Отложенный orphan sweeper производных добавлен в PV-VIDEO-008.4 и по умолчанию ничего не удаляет. Подробности в [video-worker.md](video-worker.md).
 
 ## Квоты и удаление
 
@@ -395,13 +395,13 @@ TTL подписи части по умолчанию 900 секунд, пото
 
 ### Pending validation
 
-Размер части 16 MiB и подпись `Content-Length` проверены на development R2 2026-12-10. CRF, preset, maxrate, предел FPS, отказ на 3840 пикселях, одна job на процесс, TTL части, TTL сессии, heartbeat, lease и число попыток остаются configurable initial defaults / pending validation. Эти числа на Railway не измерялись.
+Размер части 16 MiB и подпись `Content-Length` проверены на development R2 2026-12-10. 2026-12-14 локальный прогон синтетических файлов на FFmpeg 9.1 показал, что профиль CRF 23 / `veryfast` / 8 Mbps кодируется, но не переводит его в Accepted и не заменяет замер Railway. CRF, preset, maxrate, предел FPS, отказ на 3840 пикселях, одна job на процесс, TTL части, TTL сессии, heartbeat, lease и число попыток остаются configurable initial defaults / pending validation.
 
 Рекомендуемые стартовые операционные значения до замера: часть 16 MiB, подпись части 15 минут, сессия 24 часа, heartbeat чаще lease, lease несколько минут, не больше 3 попыток на восстановимую ошибку. Permanent error попытки не тратит до бесконечности.
 
 ## Проверки перед реализацией
 
-Реальная загрузка и реальный transcode включаются только после своего gate. Gate development R2 для presigned `UploadPart` пройден 2026-12-10 и записан в [pv-video-004-preflight.md](pv-video-004-preflight.md). Gate Railway и FFmpeg для Worker не пройден.
+Реальная загрузка и реальный transcode включаются только после своего gate. Gate development R2 для presigned `UploadPart` пройден 2026-12-10 и записан в [pv-video-004-preflight.md](pv-video-004-preflight.md). Локальный FFmpeg проверен 2026-12-14 и записан в [video-worker.md](video-worker.md). Gate Railway для Worker не пройден.
 
 ### Development R2
 
@@ -441,7 +441,7 @@ TTL подписи части по умолчанию 900 секунд, пото
 
 Unit: переходы статусов видео, сессии и job; права владельца, `OWNER`, `EDITOR`, `VIEWER`, постороннего, `SUPER_ADMIN` без членства и `disabled`; квота и резерв; retry и permanent error; идемпотентность; генерация ключей; validation DTO и размера части.
 
-Integration, против отдельной тестовой PostgreSQL и изолированного хранилища, не production: транзакции создания и complete; `SKIP LOCKED`; lease и fence; multipart; reconciliation после потерянного ответа; очистка, которая не удаляет объект с неизвестным результатом и не удаляет ключ из `video_files`; FFprobe и FFmpeg на коротком синтетическом файле. Подмена Prisma не заменяет этот прогон. Отсутствие бинаря FFmpeg не позволяет считать pipeline проверенным.
+Integration, против отдельной тестовой PostgreSQL и изолированного хранилища, не production: транзакции создания и complete; `SKIP LOCKED`; lease и fence; multipart; reconciliation после потерянного ответа; очистка, которая не удаляет объект с неизвестным результатом и не удаляет ключ из `video_files`; FFprobe и FFmpeg на коротком синтетическом файле. Подмена Prisma не заменяет этот прогон. Локальный opt-in прогон FFmpeg описан в [video-worker.md](video-worker.md). Он не входит в `npm test` и не заменяет pipeline с R2.
 
 E2E: успешная загрузка, resume, abort, complete, retry, ошибка R2, ошибка PostgreSQL, рестарт worker, soft delete, физическое удаление после 30 дней на изолированном хранилище, отзыв роли, приватность комнаты, запрет `SUPER_ADMIN` без членства, отсутствие playback URL до `READY`.
 
@@ -452,13 +452,13 @@ Checklist development R2 выполняется отдельно и не под�
 Порядок следующий. Шаг нельзя начинать раньше его gate, если gate для него указан.
 
 1. Проверка development R2 по checklist выше. Production bucket не трогать.
-2. Проверка Railway и FFmpeg по checklist выше. Не считать её уже выполненной.
+2. Проверка Railway и FFmpeg по checklist выше. Локальный FFmpeg проверен 2026-12-14. Пункты Railway не выполнены.
 3. Подготовка Prisma migration для двух новых таблиц. Файл `20261210191000_video_upload_and_processing_foundation` создан 2026-12-10 и применён к production 2026-12-11 командой `npx prisma migrate deploy`. Уже применённая миграция MVP не редактировалась. `prisma db push` не использовался. Пользователь явно разрешил это применение без предварительного backup. Railway application deploy и production R2 этим шагом не менялись.
 4. `StorageModule`: клиент, presign, выбор bucket из окружения, запрет писать в лог URL и секреты. Реализован 2026-12-11. Upload API, worker и playback этим шагом не созданы.
 5. API upload sessions по контрактам этого документа. Реализован 2026-12-14. Playback, retry-processing, `GET /api/videos/:videoId`, комнатный список и `DELETE` этим шагом не созданы.
 6. Sweeper и reconciliation для сессий и неоднозначных операций R2. Реализованы 2026-12-14 для upload sessions. Глобальная очистка soft-deleted видео не входит.
-7. Очередь обработки в PostgreSQL.
-8. FFmpeg worker вторым entrypoint. Текущий процесс API transcode не выполняет.
+7. Очередь обработки в PostgreSQL. Реализована 2026-12-14 (PV-VIDEO-008.2).
+8. FFmpeg worker вторым entrypoint. Инфраструктура процесса добавлена 2026-12-14 (PV-VIDEO-008.1). Локальный pipeline на изолированной тестовой базе и `pacificvido-dev-videos` добавлен PV-VIDEO-008.3. API transcode не выполняет. Railway worker не развёрнут. Production processing выключен.
 9. Playback и `canView` по DB-019 в редакции 2026-12-07.
 10. Физическое удаление через 30 дней. Политика уже принята, реализация остаётся своим этапом.
 11. Unit, integration и e2e из раздела тестирования.
@@ -471,7 +471,9 @@ Checklist development R2 выполняется отдельно и не под�
 - Production-миграция 2026-12-11 применена без `pg_dump` и без Railway Snapshot: так явно решил пользователь. Prisma не снимает уже зафиксированный DDL. Возврат схемы без копии — отдельная разрушительная операция и этим этапом не разрешена. Сохранность строк подтверждена только неизменными `count(*)` и отсутствием в SQL операций над существующими строками.
 - `prisma migrate diff` от production к `schema.prisma` по-прежнему содержит `DROP CONSTRAINT` для `room_video_restrictions_member_fk`, `room_video_restrictions_placement_fk` и `video_comments_parent_video_fk`. Результат diff применять нельзя.
 - Presigned `UploadPart`, подпись `Content-Length`, чтение ETag из браузера и потеря ответа complete проверены на development R2. Ограничения `UploadId`, CORS на ошибочном PUT и abort после complete записаны в отчёте PV-VIDEO-004.
-- CPU, RAM, диск, пакеты FFmpeg и таймаут остановки Railway не измерены. Начальные 2 GiB, 20 GiB, 60 минут и профиль CRF/`veryfast` могут не поместиться.
+- CPU, RAM, диск и таймаут остановки Railway не измерены. Локальный синтетический прогон FFmpeg и отдельный локальный pipeline записаны в [video-worker.md](video-worker.md) и не являются замером Railway. Для худшего случая 2 GiB и 60 минут предварительный расчёт временного диска — 14 GiB: предел выхода 1,25 потолка битрейта плюс 1 MiB и вторая копия для Fast Start. 14 GiB не переведены в Accepted. Dockerfile worker — NOT VERIFIED.
+- Отмена job не меняет `processing_status`. Видео может остаться `PROCESSING` без активной job. Отдельного перехода нет.
+- Производные объекты неуспешной попытки удаляются только по точному ключу и metadata. Неизвестный commit их не удаляет. Отложенный sweeper реализован и выключен, пока нет отдельного подтверждения на development bucket. Оригинал и его квота не снимаются.
 - Process-local rate limit не защищает несколько экземпляров API. Горизонтальное масштабирование без общего limiter рано.
 - Уже выданная подпись живёт до 5 минут после отзыва доступа. Это принятое следствие DB-111, не новый обход.
 - Неизвестный результат R2 требует reconciliation. Автоматическое удаление в этом состоянии было бы потерей данных, поэтому восстановление сложнее простого retry.

@@ -1,0 +1,101 @@
+import { Injectable } from '@nestjs/common';
+import type { PrismaClient } from '../../../generated/prisma/client.js';
+import {
+  dateValue,
+  flagValue,
+  numberValue,
+  type ClaimedProcessingJob,
+} from './processing-queue.types.js';
+import { assertWorkerId } from './worker-identity.js';
+import { QueueDatabase } from './queue-database.js';
+
+interface ClaimRow {
+  id: string;
+  videoId: string;
+  sourceFileId: string;
+  attempts: number | bigint;
+  maxAttempts: number | bigint;
+  fence: number | bigint;
+  lockedBy: string;
+  leaseUntil: Date | string;
+  permanent: boolean | string | null;
+  lastErrorCode: string | null;
+}
+
+/**
+ * One statement locks a due PENDING job with SKIP LOCKED and marks it
+ * RUNNING. This transaction does not lock a user, room, or video.
+ */
+export async function claimNextJob(
+  db: PrismaClient,
+  workerId: string,
+  leaseSeconds: number,
+): Promise<ClaimedProcessingJob | null> {
+  assertWorkerId(workerId);
+  if (!Number.isInteger(leaseSeconds) || leaseSeconds < 1 || leaseSeconds > 86_400) {
+    throw new Error('LEASE_SECONDS_INVALID');
+  }
+  const rows = await db.$queryRaw<ClaimRow[]>`
+    WITH candidate AS (
+      SELECT id
+      FROM video_processing_jobs
+      WHERE status = 'PENDING'::video_processing_job_status
+        AND run_after <= clock_timestamp()
+        AND attempts < max_attempts
+        AND permanent = false
+      ORDER BY run_after ASC, id ASC
+      FOR UPDATE SKIP LOCKED
+      LIMIT 1
+    )
+    UPDATE video_processing_jobs AS job
+    SET
+      status = 'RUNNING'::video_processing_job_status,
+      locked_by = ${workerId},
+      lease_until = clock_timestamp() + (CAST(${leaseSeconds} AS integer) * INTERVAL '1 second'),
+      attempts = job.attempts + 1,
+      fence = job.fence + 1,
+      updated_at = clock_timestamp()
+    FROM candidate
+    WHERE job.id = candidate.id
+      AND job.status = 'PENDING'::video_processing_job_status
+    RETURNING
+      job.id,
+      job.video_id AS "videoId",
+      job.source_file_id AS "sourceFileId",
+      job.attempts,
+      job.max_attempts AS "maxAttempts",
+      job.fence,
+      job.locked_by AS "lockedBy",
+      job.lease_until AS "leaseUntil",
+      job.permanent,
+      job.last_error_code AS "lastErrorCode"
+  `;
+  const row = rows[0];
+  if (!row) {
+    return null;
+  }
+  if (flagValue(row.permanent) || row.lockedBy !== workerId) {
+    throw new Error('CLAIM_ROW_INVALID');
+  }
+  return {
+    id: row.id,
+    videoId: row.videoId,
+    sourceFileId: row.sourceFileId,
+    attempts: numberValue(row.attempts),
+    maxAttempts: numberValue(row.maxAttempts),
+    fence: numberValue(row.fence),
+    lockedBy: row.lockedBy,
+    leaseUntil: dateValue(row.leaseUntil),
+    permanent: false,
+    lastErrorCode: row.lastErrorCode,
+  };
+}
+
+@Injectable()
+export class ProcessingClaimService {
+  constructor(private readonly database: QueueDatabase) {}
+
+  claim(workerId: string, leaseSeconds: number): Promise<ClaimedProcessingJob | null> {
+    return claimNextJob(this.database, workerId, leaseSeconds);
+  }
+}

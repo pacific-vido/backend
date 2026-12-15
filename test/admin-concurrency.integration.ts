@@ -24,6 +24,7 @@ const ready = resolved.status === 'ready' ? resolved : undefined;
 describe.skipIf(ready === undefined)('PostgreSQL admin concurrency', () => {
   const url = ready?.url ?? '';
   let prisma: PrismaClient;
+  let parkedSuperAdmins: string[] = [];
 
   beforeAll(async () => {
     applyIntegrationSchema(url);
@@ -33,6 +34,21 @@ describe.skipIf(ready === undefined)('PostgreSQL admin concurrency', () => {
     });
     prisma = new PrismaClient({ adapter });
     await prisma.$connect();
+  });
+
+  beforeEach(async () => {
+    const rows = await prisma.user.findMany({
+      where: { globalRole: GlobalRole.SUPER_ADMIN },
+      select: { id: true },
+    });
+    parkedSuperAdmins = rows.map((row) => row.id);
+    if (parkedSuperAdmins.length === 0) {
+      return;
+    }
+    await prisma.user.updateMany({
+      where: { id: { in: parkedSuperAdmins } },
+      data: { globalRole: GlobalRole.USER },
+    });
   });
 
   afterEach(async () => {
@@ -47,6 +63,13 @@ describe.skipIf(ready === undefined)('PostgreSQL admin concurrency', () => {
     await prisma.user.deleteMany({
       where: { email: { endsWith: '@integration.pacificvido.test' } },
     });
+    if (parkedSuperAdmins.length > 0) {
+      await prisma.user.updateMany({
+        where: { id: { in: parkedSuperAdmins } },
+        data: { globalRole: GlobalRole.SUPER_ADMIN },
+      });
+      parkedSuperAdmins = [];
+    }
   });
 
   afterAll(async () => {
