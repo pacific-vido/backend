@@ -1,8 +1,7 @@
 import { Injectable, Logger, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaClient } from '../../../generated/prisma/client.js';
-
-const CONNECTION_TIMEOUT_MS = 5_000;
+import { queuePoolConfig } from './queue-pool.js';
 
 export const WORKER_DATABASE_URL = Symbol('WORKER_DATABASE_URL');
 
@@ -14,11 +13,8 @@ export class QueueDatabase
   private readonly logger = new Logger(QueueDatabase.name);
 
   constructor(connectionString: string) {
-    const adapter = new PrismaPg({
-      connectionString,
-      connectionTimeoutMillis: CONNECTION_TIMEOUT_MS,
-    });
-    super({ adapter });
+    const adapter = new PrismaPg(queuePoolConfig(connectionString));
+    super({ adapter, log: [] });
   }
 
   async onModuleInit(): Promise<void> {

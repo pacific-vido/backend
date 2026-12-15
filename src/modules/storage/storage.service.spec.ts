@@ -525,6 +525,20 @@ describe('StorageService', () => {
       }),
     ).rejects.toBeInstanceOf(StorageError);
     expect(fake.send).not.toHaveBeenCalled();
+    expect(await service.pingBucket()).toBe(false);
+  });
+
+  it('reports bucket reachability without logging the endpoint', async () => {
+    const fake = fakeClient();
+    const service = serviceWith(fake);
+    fake.send.mockResolvedValueOnce(ok({}));
+    await expect(service.pingBucket()).resolves.toBe(true);
+    expect(commandInput(fake.send.mock.calls[0]?.[0] as object).Bucket).toBe(DEV_VIDEO_BUCKET);
+
+    const secret = 'https://secret.example/r2-endpoint';
+    fake.send.mockRejectedValueOnce(new Error(secret));
+    await expect(service.pingBucket()).resolves.toBe(false);
+    expect(fake.logger.warn).not.toHaveBeenCalled();
   });
 });
 

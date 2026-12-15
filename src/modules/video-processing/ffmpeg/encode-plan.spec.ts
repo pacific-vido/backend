@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { fitInside, imageArguments, planEncode, renditionArguments } from './encode-plan.js';
+import {
+  assertFfmpeg51Arguments,
+  fitInside,
+  imageArguments,
+  planEncode,
+  probeArguments,
+  renditionArguments,
+} from './encode-plan.js';
 import type { MediaInspection } from './media-probe.js';
 
 function media(overrides: Partial<MediaInspection> = {}): MediaInspection {
@@ -149,5 +156,9 @@ describe('planEncode', () => {
     expect(imageArguments(plan, 'thumbnail')).toContain('libwebp');
     expect(imageArguments(plan, 'poster')).toContain('poster.webp');
     expect(fitInside(100, 100, 1920, 1080)).toEqual({ width: 100, height: 100 });
+    expect(() => assertFfmpeg51Arguments(renditionArguments(plan, 2))).not.toThrow();
+    expect(() => assertFfmpeg51Arguments(imageArguments(plan, 'thumbnail', { threads: 2 }))).not.toThrow();
+    expect(() => assertFfmpeg51Arguments(probeArguments())).not.toThrow();
+    expect(() => assertFfmpeg51Arguments(['-hwaccel', 'cuda'])).toThrow(/5\.1/);
   });
 });

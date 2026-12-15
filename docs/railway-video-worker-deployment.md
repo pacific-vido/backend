@@ -1,8 +1,12 @@
 # Railway video worker — deployment runbook
 
-PV-VIDEO-008.4, 2026-12-15. This is the owner's checklist for a future development Worker. It does not deploy anything. Production processing is not activated. `railway.json` of the API service stays as it is.
+PV-VIDEO-008.6, 2026-12-15. This is the owner's checklist. It does not deploy anything. Production processing is not activated. `railway.json` of the API service stays as it is.
 
-Local Pipeline Hardening and Railway Infrastructure are different statuses. The second becomes VERIFIED only after this repository's Worker image is built and the process is started on Railway's Linux runtime. That has not happened: Docker is not installed on the development machine, and `Dockerfile.worker` is NOT VERIFIED.
+PV-VIDEO-008.5 built `Dockerfile.worker` and started service `video-worker-dev` from `pacific-vido/backend`, branch `main`. Railway Pro, one replica, no public domain. InfrastructureReady is true. ProcessingReady is false. The queue is off.
+
+Confirmed inside that container: Debian, FFmpeg 5.1.9, FFprobe 5.1.9, libx264, AAC, libwebp, ephemeral disk 25 GiB with about 24 GiB free, idle RAM about 90 MiB, idle CPU about 0. `FFMPEG_THREADS=2`, `WORKER_CONCURRENCY=1`, `PORT=3010`, healthcheck `/live`. The plan ceiling is 32 vCPU / 32 GB RAM. The service was not resized to that ceiling. A manual smoke test wrote a 5-second 1280×720 H.264/AAC MP4 of 1.7 MB and a WebP thumbnail of 2.9 KB. That smoke test did not run the application encode plan, process runner, or media validation.
+
+008.6 did not rebuild the image and did not change Railway. The staging guards in this repository are not in the running container until the owner deploys a new build. The agreed staging database list is empty, so the first application job is not allowed yet.
 
 CPU, RAM and the 14 GiB temporary-disk figure below are preliminary. They are not Accepted limits.
 
@@ -52,6 +56,8 @@ Railway's published ephemeral disk, checked 2026-12-15 against the pricing and d
 | Free, Trial | 1 GB | no |
 | Hobby, Pro | 100 GB | yes, with a large margin |
 
+The 008.5 container reported 25 GiB of ephemeral disk, about 24 GiB free. That measured size covers the preliminary 14 GiB peak. It is smaller than the 100 GB figure in Railway's plan description, so the measured 25 GiB is the number to use.
+
 Prefer ephemeral storage on Hobby or Pro. The Worker does not need local files after the attempt finishes. PostgreSQL and R2 keep the durable data. A volume was not added. A volume also forces a short downtime on redeploy, and replicas cannot be used with a volume.
 
 If the project is on Free or Trial, do not start the real pipeline on that service. Either move the Worker project to a paid plan, or do not accept the current 2 GiB / 60-minute input on that service. A Hobby volume defaults to 5 GB, which is still below 14 GiB, and resizing it is a separate purchase. This runbook does not change the plan.
@@ -83,58 +89,171 @@ If the project is on Free or Trial, do not start the real pipeline on that servi
    `FFMPEG_PATH`, `FFPROBE_PATH`, `VIDEO_TEMP_DIR`, `WORKER_LISTEN_HOST` and `WORKER_PORT` already have defaults inside the image (`/usr/bin/ffmpeg`, `/usr/bin/ffprobe`, `/tmp/pacificvido-worker`, `0.0.0.0`, `3010`). Override `VIDEO_TEMP_DIR` only if a volume is mounted later. The image default `NODE_ENV=production` keeps the development pipeline off. It does not enable production processing.
 
 8. Attach the API's private network only if this first boot needs nothing from it. With the queue off, the process does not open PostgreSQL.
-9. Do not point this service at production PostgreSQL. If a database is required for a later development pipeline, create or select a development database whose name contains `test` and does not contain `prod`, and set `WORKER_DATABASE_URL` to it. That URL must differ from the API `DATABASE_URL`. The same local-test guard used in development still applies. A production URL is refused.
+9. Do not point this service at production PostgreSQL. A remote database is not accepted by the local test-database guard. The word `test` or `dev` in a remote database name is not enough. Staging uses the separate mode in the next section, a private Railway host, and an allowlist entry that is still empty.
 10. For a later development pipeline, set the five R2 variables to `pacificvido-dev-videos` only. Do not use the production bucket.
 11. Deploy once with the queue off. The healthcheck is `/live`. Do not set the deployment healthcheck to `/ready`: in this mode it returns HTTP 503 on purpose. `/ready` may be opened by hand. `infrastructureReady` can be true while `processingReady` stays false. The body has no credentials, database URL, storage keys, temp paths or video ids. `/api/health` belongs to the API and was not changed.
-12. In the deploy log, confirm `ffmpeg` and `ffprobe` ran during the image build (the Dockerfile fails the build if libx264, AAC, libwebp, the MP4 muxer, the mov and matroska demuxers, or the scale, fps and format filters are missing). Debian's FFmpeg is not FFmpeg 9.1. After the container is up, run `ffmpeg -version` and a short encode in a one-off shell if Railway gives one, and compare rotation, scale, fps, WebP and faststart with the local notes in [video-worker.md](video-worker.md). Record the result. Until that shell runs, the image stays NOT VERIFIED.
-13. Redeploy or restart the service once and confirm the platform sends SIGTERM and the process exits before the 60-second drain. A Windows `app.close` result is not this test. On Linux the child FFmpeg process is in its own process group; that path has not been executed here.
-14. Watch CPU, RAM and ephemeral disk during the idle boot. They will not represent an encode. Record them and do not treat 2 vCPU or 2 GiB as confirmed.
-15. Only after the image, `/live`, and the development database are acceptable, set the development pipeline. Keep `NODE_ENV=development` for this step. `NODE_ENV=production` together with the pipeline flag is refused.
+12. The 008.5 image build already confirmed libx264, AAC, libwebp, the MP4 muxer, the mov and matroska demuxers, and the scale, fps and format filters. Debian FFmpeg is 5.1.9, not the local 9.1. After the next image build, run the application check in the Railway shell. It does not open PostgreSQL or R2:
 
     ```text
-    NODE_ENV=development
-    WORKER_PROCESSING_QUEUE=on
-    WORKER_QUEUE_CONFIRM=pacificvido-queue
-    WORKER_DATABASE_URL=<development URL, not the API URL>
-    WORKER_PIPELINE=on
-    WORKER_PIPELINE_CONFIRM=pacificvido-pipeline
-    R2_ACCOUNT_ID=<development account>
-    R2_ACCESS_KEY_ID=<development key>
-    R2_SECRET_ACCESS_KEY=<development secret>
-    R2_BUCKET=pacificvido-dev-videos
-    R2_ENDPOINT=https://<development account>.r2.cloudflarestorage.com
-    WORKER_ORPHAN_SWEEP=off
+    node dist/ffmpeg-runtime-verify.js
     ```
 
-    `/ready` may then return 200 when FFmpeg, the temp directory, PostgreSQL and the development bucket all answer. If any of those is down, it stays 503. That is the right time to consider `/ready` as a deployment healthcheck. Do not switch the healthcheck before this mode is the one you intend to run.
-
-16. Upload one real development video through the existing API and confirm the job reaches `SUCCEEDED` and the video `READY`. Then stop the Worker (step 18) and confirm a second deploy does not publish a result after the lease is gone.
-17. Leave orphan deletion off until a development run has shown the logs you expect. To enable it later, on this same development service only:
+    A local run on FFmpeg 9.1 does not replace this. Do not upgrade the Debian FFmpeg package to match 9.1.
+13. Do not send SIGTERM to the main worker. After the next image build, run a separate exercise. It refuses port 3010 and the worker temp directory, starts its own process, and signals only that child:
 
     ```text
-    WORKER_ORPHAN_SWEEP=on
-    WORKER_ORPHAN_SWEEP_CONFIRM=pacificvido-orphan-sweep
-    WORKER_ORPHAN_GRACE_SECONDS=7200
+    node dist/worker-shutdown-check.js
     ```
 
-    The sweeper deletes only derivative keys whose metadata matches a finished attempt, after the grace period. It does not delete originals and it does not free original quota.
+    Pass lines are `sigterm`, `process-group`, `cleanup` and `child-environment`. The main service is not the subject.
+14. Idle CPU, RAM and the 25 GiB ephemeral disk were recorded in 008.5. They do not represent an application encode. 2 vCPU and 2 GiB remain the preliminary starting point.
+15. Do not enable the pipeline by setting `NODE_ENV=development` on Railway. The image default `NODE_ENV=production` stays. Staging is the remote mode below, not the local database guard. Do not turn the queue on until the allowlist contains the staging identity and the checks in steps 12 and 13 have passed on the new image.
+16. Leave orphan deletion off. A later staging run can set `WORKER_ORPHAN_SWEEP=on` and `WORKER_ORPHAN_SWEEP_CONFIRM=pacificvido-orphan-sweep` only with bucket `pacificvido-dev-videos`. The sweeper deletes derivative keys after the grace period. It does not delete originals and it does not free original quota.
+17. To stop processing, set `WORKER_PIPELINE=off` and `WORKER_PROCESSING_QUEUE=off`. The process keeps listening and does not open PostgreSQL. In-flight work is aborted. A job whose publication was not confirmed stays `RUNNING` until the lease expires. Do not delete R2 objects by hand from the Railway shell.
 
-18. To stop the Worker, set `WORKER_PIPELINE=off` and `WORKER_PROCESSING_QUEUE=off`, or pause the service in Railway. In-flight work is aborted. A job whose publication was not confirmed stays `RUNNING` until the lease expires, and recovery returns it to the queue if attempts remain. Do not delete R2 objects by hand from the Railway shell.
+## Three modes
+
+| | Local integration | Remote staging | Production processing |
+| --- | --- | --- | --- |
+| Where | developer machine | Railway worker, after a reviewed allowlist entry | not in this release |
+| `WORKER_DATABASE_MODE` | unset or `local` | `remote-staging` | `production` is refused |
+| Database | localhost, name contains `test`, not `prod` | private `*.railway.internal:5432`, declared host/port/name, allowlist | refused |
+| Extra confirms | queue and pipeline | those, plus `pacificvido-remote-staging` and `pacificvido-staging-isolated` | not accepted |
+| `NODE_ENV` | not `production` | image default `production` is allowed when every staging flag is set | `production` with the pipeline and without a complete staging confirmation is refused |
+| Bucket | `pacificvido-dev-videos` | `pacificvido-dev-videos` | `pacificvido-prod-videos` is refused |
+| Queue off | no connection | no connection | no connection |
+
+`PRODUCTION_PROCESSING_RELEASED` stays `false`. `WORKER_PRODUCTION_PROCESSING=on` and `R2_BUCKET=pacificvido-prod-videos` still refuse to start. Staging does not remove that gate.
+
+## PostgreSQL private network
+
+Create the staging database yourself. This repository does not create it and does not connect to the API database.
+
+The API keeps its own reference:
+
+```text
+DATABASE_URL=${{Postgres.DATABASE_URL}}
+```
+
+The worker uses a different variable and a different plugin:
+
+```text
+WORKER_DATABASE_URL=${{<staging-postgres-service>.DATABASE_URL}}
+```
+
+Do not copy the API `DATABASE_URL` onto the worker. Leave `DATABASE_URL` unset on the worker. If it is set and names the same host, port and database as `WORKER_DATABASE_URL`, staging refuses to start.
+
+Use the private URL. The host ends with `.railway.internal` and the port is 5432. `DATABASE_PUBLIC_URL` and a host containing `rlwy.net` or `railway.app` are refused. Reference variables are the way to pass the URL. Do not paste the password into the repository.
+
+Also set the declared identity to the same host, port and database name, without the user or password:
+
+```text
+WORKER_STAGING_DATABASE_HOST=<private host>
+WORKER_STAGING_DATABASE_PORT=5432
+WORKER_STAGING_DATABASE_NAME=<database name>
+```
+
+Then add that exact host, port and name to `AGREED_STAGING_DATABASE_TARGETS` in a reviewed change. Until that list has the entry, the worker refuses the URL.
+
+The queue adapter opens at most 4 connections, waits 5 seconds to connect and drops idle connections after 10 seconds. The API pool is unchanged. A safe check that does not print the URL:
+
+```text
+node dist/database-ping.js
+```
+
+Exit 0 and `postgres=not-requested` means the queue is off and nothing was opened. Exit 0 and `postgres=reachable` means `SELECT 1` succeeded. Exit 1 means the database did not answer. Exit 2 means a guard refused the URL before connect. If PostgreSQL is down at worker start, the process still listens, logs only the error name, and `/ready` stays 503. Polling backs off.
+
+Do not run this check against the production database.
+
+## Worker variables
+
+Infrastructure mode, which is the current Railway service:
+
+```text
+NODE_ENV=production
+WORKER_PROCESSING_QUEUE=off
+WORKER_PIPELINE=off
+WORKER_ORPHAN_SWEEP=off
+WORKER_PRODUCTION_PROCESSING=off
+FFMPEG_THREADS=2
+WORKER_CONCURRENCY=1
+PORT=3010
+```
+
+Image defaults already set `FFMPEG_PATH=/usr/bin/ffmpeg`, `FFPROBE_PATH=/usr/bin/ffprobe`, `VIDEO_TEMP_DIR=/tmp/pacificvido-worker`, `WORKER_LISTEN_HOST=0.0.0.0` and `WORKER_PORT=3010`. Do not set the API `DATABASE_URL`, `JWT_SECRET` or SMTP variables on the worker.
+
+Future staging, only after the allowlist entry and a new image:
+
+```text
+NODE_ENV=production
+WORKER_DATABASE_MODE=remote-staging
+WORKER_STAGING_CONFIRM=pacificvido-remote-staging
+WORKER_STAGING_ISOLATION_CONFIRM=pacificvido-staging-isolated
+WORKER_STAGING_DATABASE_HOST=<private host>
+WORKER_STAGING_DATABASE_PORT=5432
+WORKER_STAGING_DATABASE_NAME=<database name>
+WORKER_DATABASE_URL=${{<staging-postgres-service>.DATABASE_URL}}
+WORKER_PROCESSING_QUEUE=on
+WORKER_QUEUE_CONFIRM=pacificvido-queue
+WORKER_PIPELINE=on
+WORKER_PIPELINE_CONFIRM=pacificvido-pipeline
+R2_ACCOUNT_ID=<development account>
+R2_ACCESS_KEY_ID=<development key>
+R2_SECRET_ACCESS_KEY=<development secret>
+R2_BUCKET=pacificvido-dev-videos
+R2_ENDPOINT=https://<development account>.r2.cloudflarestorage.com
+WORKER_ORPHAN_SWEEP=off
+WORKER_PRODUCTION_PROCESSING=off
+```
+
+`/ready` is HTTP 200 only when FFmpeg, the temp directory, free disk, `SELECT 1` and `HeadBucket` on `pacificvido-dev-videos` all succeed. Any miss stays 503. Switch the deployment healthcheck from `/live` to `/ready` only when this mode is the one you intend to run.
+
+## API variables
+
+The API service is separate. It already has:
+
+```text
+NODE_ENV
+PORT
+DATABASE_URL=${{Postgres.DATABASE_URL}}
+FRONTEND_URL
+EMAIL_FROM
+EMAIL_PROVIDER
+SMTP_HOST
+SMTP_PORT
+SMTP_USER
+SMTP_PASSWORD
+JWT_SECRET
+```
+
+R2 on the API is all five or none. A production API uses `R2_BUCKET=pacificvido-prod-videos`. Do not copy that bucket or those keys onto the worker. Do not point the worker `WORKER_DATABASE_URL` at the API database.
+
+## Future production configuration
+
+Not enabled. `PRODUCTION_PROCESSING_RELEASED` stays `false`. A later release would set, and would still need a separate decision:
+
+```text
+WORKER_DATABASE_URL=${{<production-postgres>.DATABASE_URL}}
+R2_ACCOUNT_ID=<production account>
+R2_ACCESS_KEY_ID=<production key>
+R2_SECRET_ACCESS_KEY=<production secret>
+R2_BUCKET=pacificvido-prod-videos
+R2_ENDPOINT=https://<production account>.r2.cloudflarestorage.com
+WORKER_PROCESSING_QUEUE=on
+WORKER_QUEUE_CONFIRM=pacificvido-queue
+WORKER_PIPELINE=on
+WORKER_PIPELINE_CONFIRM=pacificvido-pipeline
+WORKER_PRODUCTION_PROCESSING=on
+```
+
+The confirmation values and a production database allowlist are not accepted in this release. Setting them now makes the process refuse to start.
 
 ## Not yet allowed
 
-Do not deploy this Worker against production PostgreSQL or `pacificvido-prod-videos`. `WORKER_PRODUCTION_PROCESSING=on` is refused in this release even if every other production variable is present. Removing the development checks from the source would not enable it: `PRODUCTION_PROCESSING_RELEASED` is false.
+Do not deploy this Worker against production PostgreSQL or `pacificvido-prod-videos`. Do not send SIGTERM to the main worker. Do not create the staging database from this repository.
 
-Production deployment needs all of the following, and still needs a separate decision after they exist:
-
-- the image has been built and started on Railway, including a real Linux SIGTERM;
-- a measured encode on that service, not the local laptop numbers;
-- ephemeral disk or an explicitly resized volume that covers the measured peak;
-- a Worker database URL that is the intended production database, not a copy of the API's development guard;
-- the production bucket and its own credentials;
-- orphan deletion reviewed against that bucket;
-- a written decision that `PRODUCTION_PROCESSING_RELEASED` may change.
+Production processing still needs a separate decision after the staging pipeline has actually published one video, the 5.1.9 application check has passed, and the Linux SIGTERM exercise has passed.
 
 ## What this repository already did
 
-The checklist above is manual. The code, `Dockerfile.worker`, `railway.worker.json` and this document are in the repository. No Railway service was created, no production database was contacted, and no production bucket was used.
+008.5 verified the image and the idle service. 008.6 adds the staging guards, the empty allowlist, the runtime scripts and this runbook. No new Railway deploy was made, no production database was contacted, and no production bucket was used. The running container does not yet contain the 008.6 scripts.

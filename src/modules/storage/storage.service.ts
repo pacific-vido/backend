@@ -4,6 +4,7 @@ import {
   CreateMultipartUploadCommand,
   DeleteObjectCommand,
   GetObjectCommand,
+  HeadBucketCommand,
   HeadObjectCommand,
   ListMultipartUploadsCommand,
   ListPartsCommand,
@@ -121,6 +122,24 @@ export class StorageService {
       return null;
     }
     return this.options.bucket;
+  }
+
+  /**
+   * HeadBucket for readiness. Failures stay boolean: the error text can
+   * contain an endpoint and is not logged.
+   */
+  async pingBucket(timeoutMs?: number): Promise<boolean> {
+    if (this.client === null || this.options.bucket.length === 0) {
+      return false;
+    }
+    try {
+      await this.client.send(new HeadBucketCommand({ Bucket: this.options.bucket }), {
+        abortSignal: AbortSignal.timeout(timeoutMs ?? this.options.metadataTimeoutMs),
+      });
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   createMultipartUpload(

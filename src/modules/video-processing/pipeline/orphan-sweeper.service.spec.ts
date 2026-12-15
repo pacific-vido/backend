@@ -3,10 +3,11 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import type { HeadObjectResult } from '../../storage/storage.types.js';
 import { DEV_VIDEO_BUCKET, PROD_VIDEO_BUCKET } from '../../storage/storage.constants.js';
-import { ORPHAN_BATCH_LIMIT } from '../worker.constants.js';
+import { ORPHAN_BATCH_LIMIT, ORPHAN_MAX_PAGES } from '../worker.constants.js';
 import type { OrphanJobSource } from '../queue/orphan-job.source.js';
 import {
   candidateKeys,
+  nextOrphanCursor,
   orphanObjectDecision,
   resolveOrphanSweep,
   type OrphanCandidateKey,
@@ -30,6 +31,8 @@ describe('orphan reconciliation', () => {
     expect(source).not.toContain('FOR UPDATE');
     expect(source).not.toContain('pg_advisory');
     expect(source).not.toContain('$queryRawUnsafe');
+    expect(source).toContain('id >');
+    expect(source).toContain('ORDER BY id ASC');
   });
 
   it('keeps sweep deletion off unless development pipeline confirmation is present', () => {
@@ -60,6 +63,22 @@ describe('orphan reconciliation', () => {
         WORKER_PIPELINE: 'on',
       }),
     ).toThrow(/bucket/);
+    expect(
+      resolveOrphanSweep({
+        WORKER_ORPHAN_SWEEP: 'on',
+        WORKER_ORPHAN_SWEEP_CONFIRM: 'pacificvido-orphan-sweep',
+        NODE_ENV: 'production',
+        WORKER_DATABASE_MODE: 'remote-staging',
+        WORKER_PROCESSING_QUEUE: 'on',
+        WORKER_QUEUE_CONFIRM: 'pacificvido-queue',
+        WORKER_PIPELINE: 'on',
+        WORKER_PIPELINE_CONFIRM: 'pacificvido-pipeline',
+        WORKER_STAGING_CONFIRM: 'pacificvido-remote-staging',
+        WORKER_STAGING_ISOLATION_CONFIRM: 'pacificvido-staging-isolated',
+        WORKER_PRODUCTION_PROCESSING: 'off',
+        R2_BUCKET: DEV_VIDEO_BUCKET,
+      }),
+    ).toEqual({ enabled: true, graceSeconds: 7200 });
   });
 
   it('does not treat an original key as a derivative candidate', () => {
@@ -304,7 +323,91 @@ describe('orphan reconciliation', () => {
     await sweeper.sweepOnce({ destructive: true, now: NOW });
     expect(storage.deleted).toEqual([key.key]);
   });
+
+  it('walks past the first page and then revisits older attempts', async () => {
+    const rows = Array.from({ length: ORPHAN_BATCH_LIMIT + 1 }, (_, index) =>
+      pageJob(index + 1),
+    );
+    const last = rows[ORPHAN_BATCH_LIMIT] as OrphanJobRow;
+    const key = candidateKeys(last.videoId, last.id, 1)[0] as OrphanCandidateKey;
+    const source = new PagingSource(rows);
+    const storage = new FakeStorage(new Map([[key.key, headFor({ ...key, jobId: last.id })]]));
+    const sweeper = new OrphanSweeperService(source, storage, {
+      bucket: DEV_VIDEO_BUCKET,
+      graceMs: GRACE_MS,
+    });
+    const first = await sweeper.sweepOnce({ destructive: true, now: NOW });
+    expect(source.calls).toEqual([null, rows[ORPHAN_BATCH_LIMIT - 1]?.id]);
+    expect(first.deleted).toBe(1);
+    expect(storage.deleted).toEqual([key.key]);
+    source.calls.length = 0;
+    await sweeper.sweepOnce({ destructive: true, now: NOW });
+    expect(source.calls[0]).toBeNull();
+  });
+
+  it('stops when a full page does not advance and caps the number of pages', async () => {
+    const stuck = new PagingSource([pageJob(1)]);
+    let stuckCalls = 0;
+    stuck.list = async () => {
+      stuckCalls += 1;
+      return Array.from({ length: ORPHAN_BATCH_LIMIT }, (_, index) => pageJob(index + 1));
+    };
+    const stuckSweeper = new OrphanSweeperService(stuck, new FakeStorage(new Map()), {
+      bucket: DEV_VIDEO_BUCKET,
+      graceMs: GRACE_MS,
+    });
+    await stuckSweeper.sweepOnce({ destructive: false, now: NOW });
+    expect(stuckCalls).toBe(2);
+
+    const moving = new PagingSource([]);
+    let movingCalls = 0;
+    moving.list = async (input) => {
+      movingCalls += 1;
+      const start = movingCalls * 1000;
+      expect(input.limit).toBe(ORPHAN_BATCH_LIMIT);
+      return Array.from({ length: ORPHAN_BATCH_LIMIT }, (_, index) => pageJob(start + index));
+    };
+    const movingSweeper = new OrphanSweeperService(moving, new FakeStorage(new Map()), {
+      bucket: DEV_VIDEO_BUCKET,
+      graceMs: GRACE_MS,
+    });
+    await movingSweeper.sweepOnce({ destructive: false, now: NOW });
+    expect(movingCalls).toBe(ORPHAN_MAX_PAGES);
+    expect(nextOrphanCursor(null, [], ORPHAN_BATCH_LIMIT)).toBeNull();
+  });
 });
+
+function pageJob(index: number): OrphanJobRow {
+  const id = `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`;
+  return {
+    ...failedJob(),
+    id,
+    videoId: VIDEO,
+  };
+}
+
+class PagingSource implements OrphanJobSource {
+  readonly calls: Array<string | null> = [];
+  list: OrphanJobSource['list'];
+
+  constructor(private readonly rows: OrphanJobRow[]) {
+    this.list = async (input) => {
+      this.calls.push(input.afterId);
+      const sorted = [...this.rows].sort((left, right) => (left.id < right.id ? -1 : 1));
+      const filtered =
+        input.afterId === null ? sorted : sorted.filter((row) => row.id > (input.afterId as string));
+      return filtered.slice(0, input.limit);
+    };
+  }
+
+  async reread(id: string): Promise<OrphanJobRow | null> {
+    return this.rows.find((row) => row.id === id) ?? pageJob(1);
+  }
+
+  async registeredKeys(): Promise<Set<string>> {
+    return new Set();
+  }
+}
 
 function failedJob(): OrphanJobRow {
   return {

@@ -1,6 +1,6 @@
 # Video Worker
 
-Запись этапов PV-VIDEO-008.1, PV-VIDEO-008.2, PV-VIDEO-008.3 и PV-VIDEO-008.4. 008.1 — инфраструктура отдельного процесса. 008.2 добавляет очередь: захват `SKIP LOCKED`, lease, heartbeat, fence, retry, recovery и cancellation. 008.3 подключает реальный processor: поток оригинала из development R2, FFprobe, FFmpeg, thumbnail, poster и атомарную публикацию `SUCCEEDED` / `READY`. 008.4 добавляет отложенную очистку производных, потолок диска по фактическому лимиту выхода и отдельную конфигурацию будущего Worker. Профиль кодирования, размеры thumbnail и poster, lease, heartbeat, backoff, интервал опроса, число потоков FFmpeg и grace orphan sweep остаются preliminary и не переведены в Accepted. Production processing не активирован. Railway Infrastructure остаётся UNKNOWN: образ не собран.
+Запись этапов PV-VIDEO-008.1–008.6. 008.1 — инфраструктура отдельного процесса. 008.2 добавляет очередь: захват `SKIP LOCKED`, lease, heartbeat, fence, retry, recovery и cancellation. 008.3 подключает реальный processor: поток оригинала из development R2, FFprobe, FFmpeg, thumbnail, poster и атомарную публикацию `SUCCEEDED` / `READY`. 008.4 добавляет отложенную очистку производных и потолок диска. 008.5 подтвердил сборку и запуск `Dockerfile.worker` на Railway. 008.6 разделяет локальную очередь, удалённый staging и production processing. Production processing не активирован. Application pipeline на Railway не запускался.
 
 API по-прежнему запускается через `npm run start:prod` (`node dist/main.js`). `railway.json` не менялся.
 
@@ -10,9 +10,9 @@ Entrypoint: `src/worker.ts`, после сборки `dist/worker.js`.
 
 `WorkerModule.forRoot()` поднимает только свой `ConfigModule`. Он не импортирует `AppModule`, `AuthModule`, `RoomsModule`, `VideosModule`, `DatabaseModule` и не создаёт `UploadSweeperService` или `PrismaService`. Файл `.env` не читается (`ignoreEnvFile: true`). `DATABASE_URL` worker не открывает.
 
-`WorkerModule.forQueue()` открывает отдельный `QueueDatabase` только после тех же локальных проверок, что и integration tests. Обычный `startWorker()` без флагов pipeline передаёт `processor: null` и jobs не захватывает.
+`WorkerModule.forQueue()` открывает отдельный `QueueDatabase`. В режиме `local` это те же проверки, что у integration tests. Режим `remote-staging` в `forQueue` отказывается стартовать: staging требует pipeline. Обычный `startWorker()` без флагов pipeline передаёт `processor: null` и jobs не захватывает. Выключенная очередь не открывает соединение, даже если в окружении лежит удалённый URL.
 
-`WorkerModule.forPipeline()` подключает `VideoProcessor` только если очередь уже разрешена локальной тестовой базой, `WORKER_PIPELINE=on`, `WORKER_PIPELINE_CONFIRM=pacificvido-pipeline`, `NODE_ENV` не `production` и bucket ровно `pacificvido-dev-videos`. Иначе процесс отказывается стартовать. Модуль не импортирует `AppModule`.
+`WorkerModule.forPipeline()` подключает `VideoProcessor` только после разрешённой очереди, `WORKER_PIPELINE=on`, `WORKER_PIPELINE_CONFIRM=pacificvido-pipeline` и bucket `pacificvido-dev-videos`. Локальный режим дополнительно требует `NODE_ENV`, отличный от `production`. Удалённый staging требует свой режим и свои подтверждения и может работать при `NODE_ENV=production` образа. Модуль не импортирует `AppModule`.
 
 `PROCESSING_QUEUE_ENABLED` равен `false`. Без включённого pipeline mode `processingReady` остаётся `false`. С включённым mode он становится `true` только вместе с инфраструктурой, `SELECT 1` и storage на `pacificvido-dev-videos`. Это не готовность production.
 
@@ -74,10 +74,16 @@ node dist/worker.js
 | `VIDEO_PROBE_TIMEOUT_SECONDS` | 60 |
 | `VIDEO_ENCODE_TIMEOUT_SECONDS` | 7200 |
 | `WORKER_PROCESSING_QUEUE` | `off`. Значение `on` включает только проверку подключения |
-| `WORKER_QUEUE_CONFIRM` | пусто. Для локальной очереди нужно `pacificvido-queue` |
+| `WORKER_QUEUE_CONFIRM` | пусто. Для очереди нужно `pacificvido-queue` |
+| `WORKER_DATABASE_MODE` | пусто или `local`. `remote-staging` — отдельный режим. `production` всегда отказ |
 | `WORKER_DATABASE_URL` | пусто. Это не `DATABASE_URL` приложения |
+| `WORKER_STAGING_CONFIRM` | пусто. Для staging нужно `pacificvido-remote-staging` |
+| `WORKER_STAGING_ISOLATION_CONFIRM` | пусто. Для staging нужно `pacificvido-staging-isolated` |
+| `WORKER_STAGING_DATABASE_HOST` | пусто. Обязателен в staging и должен совпасть с URL |
+| `WORKER_STAGING_DATABASE_PORT` | пусто. В staging только `5432` |
+| `WORKER_STAGING_DATABASE_NAME` | пусто. Обязателен в staging и должен совпасть с URL |
 | `WORKER_PIPELINE` | `off`. Значение `on` разрешает реальный processor только вместе со следующим флагом |
-| `WORKER_PIPELINE_CONFIRM` | пусто. Для локального pipeline нужно `pacificvido-pipeline` |
+| `WORKER_PIPELINE_CONFIRM` | пусто. Для pipeline нужно `pacificvido-pipeline` |
 | `R2_BUCKET` | для pipeline только `pacificvido-dev-videos`. Production bucket отвергается |
 | `FFMPEG_THREADS` | 2, целое от 1 до 8. Не Accepted |
 | `WORKER_ORPHAN_SWEEP` | `off`. `on` только вместе со следующим флагом и development pipeline |
@@ -87,15 +93,19 @@ node dist/worker.js
 
 Lease, heartbeat, backoff и интервал опроса исполняются очередью и остаются preliminary. В Accepted они не переведены.
 
-Очередь включается только если одновременно: `WORKER_PROCESSING_QUEUE=on`, `WORKER_QUEUE_CONFIRM=pacificvido-queue`, `WORKER_DATABASE_URL` задан явно, хост локальный, имя базы содержит `test` и не содержит `prod`, URL отличается от `DATABASE_URL`. Иначе процесс отказывается стартовать с очередью. Production URL не обходит этот отказ.
+Очередь выключена, пока нет `WORKER_PROCESSING_QUEUE=on` и `WORKER_QUEUE_CONFIRM=pacificvido-queue`. Выключенная очередь не читает режим и не подключается. Включённая локальная очередь дополнительно требует явный `WORKER_DATABASE_URL`: хост `localhost`, `127.0.0.1` или `::1`, имя содержит `test` и не содержит `prod`, URL отличается от `DATABASE_URL`. Файл `src/database/local-database-guard.ts` этим этапом не менялся. Удалённый хост в локальном режиме отвергается, даже если в имени есть `test` или `dev`.
 
-Реальный pipeline требует ещё `WORKER_PIPELINE=on` и `WORKER_PIPELINE_CONFIRM=pacificvido-pipeline`, пять development-переменных R2 и bucket `pacificvido-dev-videos`. `NODE_ENV=production` отвергается. Без этих флагов worker jobs не захватывает. Worker по-прежнему не читает `backend/.env`.
+Удалённый staging — отдельный режим. Нужны сразу: `WORKER_DATABASE_MODE=remote-staging`, `WORKER_STAGING_CONFIRM=pacificvido-remote-staging`, `WORKER_STAGING_ISOLATION_CONFIRM=pacificvido-staging-isolated`, очередь и pipeline с их подтверждениями, bucket `pacificvido-dev-videos`, пять переменных R2 и `WORKER_PRODUCTION_PROCESSING`, отличный от `on`. Хост URL должен заканчиваться на `.railway.internal`, порт — `5432`. Публичный proxy (`rlwy.net`, `railway.app`) и локальный хост отвергаются. Имя и хост не должны содержать `prod`. Объявленные `WORKER_STAGING_DATABASE_HOST`, `WORKER_STAGING_DATABASE_PORT` и `WORKER_STAGING_DATABASE_NAME` должны совпасть с URL. Цель должна быть в `AGREED_STAGING_DATABASE_TARGETS`. Этот список пуст: ни одна удалённая база сейчас не согласована. Слово `test` или `dev` в имени базы согласием не является. Совпадение с `DATABASE_URL`, если эта переменная задана, отвергается. `WORKER_DATABASE_MODE=production` отвергается.
+
+Локальный pipeline дополнительно отвергает `NODE_ENV=production`. Staging при полном наборе флагов и bucket `pacificvido-dev-videos` может стартовать с `NODE_ENV=production` образа. Неполный staging при `NODE_ENV=production` и включённом pipeline отказывается стартовать. Без флагов очереди и pipeline worker jobs не захватывает. Worker по-прежнему не читает `backend/.env`.
+
+Пул очереди ограничен: максимум 4 соединения, timeout подключения 5 секунд, idle 10 секунд. Это настройка адаптера очереди, не отдельный `pg.Pool` и не пул API. Если PostgreSQL недоступен при старте, процесс всё равно слушает порт, пишет только имя ошибки и не печатает URL. `GET /ready` остаётся 503, пока `SELECT 1` не проходит. Опрос очереди увеличивает паузу и не крутит busy loop.
 
 ## Проверка процесса
 
 `GET /live` отвечает 200 и `{ "live": true }`, пока процесс слушает.
 
-`GET /ready` различает `infrastructureReady` и `processingReady`. Без pipeline mode `processingReady` равен `false`, и HTTP-статус 503, даже если FFmpeg, каталог и место на диске в порядке. Если процесс открыл `QueueDatabase`, инфраструктурная проверка добавляет `SELECT 1`. При явно включённом изолированном pipeline `processingReady` равен `true` только когда инфраструктура, база и development bucket вместе готовы. Тело ответа по-прежнему только два флага: путей, SQL, URL и сведений о видео в нём нет. `/api/health` у worker нет и у API не менялся.
+`GET /ready` различает `infrastructureReady` и `processingReady`. Без pipeline mode `processingReady` равен `false`, и HTTP-статус 503, даже если FFmpeg, каталог и место на диске в порядке. Если процесс открыл `QueueDatabase`, проверка добавляет `SELECT 1`. При включённом pipeline `processingReady` равен `true` только когда инфраструктура, PostgreSQL, `HeadBucket` и bucket `pacificvido-dev-videos` вместе готовы. Тело ответа по-прежнему только два флага: путей, SQL, URL, ключей и сведений о видео в нём нет. `/api/health` у worker нет и у API не менялся.
 
 Инфраструктурная готовность: оба бинарника запускаются, нужные encoders на месте, временный каталог создаётся и в нём не меньше 512 MiB. Это не порог диска для часового ролика. Доступность PostgreSQL не делает процесс готовым к обработке видео.
 
@@ -208,20 +218,28 @@ npm run test:ffmpeg
 
 `Dockerfile.worker` подготовлен: Node 24.19.0, `npm ci` и `npm run build`, в runtime-образе пакет `ffmpeg` с проверкой libx264, libwebp, aac, ffprobe, muxer MP4, demuxer `mov` и `matroska`, фильтров `scale`, `fps` и `format`, протокола `file`, пользователь `node`, `STOPSIGNAL SIGTERM`, команда `node dist/worker.js`. `FFMPEG_THREADS=2` и `WORKER_ORPHAN_SWEEP=off` заданы в образе как предварительные значения. `NODE_ENV=production` в образе не включает production pipeline. `prisma migrate deploy` в образ не входит. Секретов в слоях нет. `.dockerignore` исключает `.env`, `tools`, `dist`, `node_modules` и `src/generated`.
 
-Docker на машине нет. Образ не собирался. Статус Dockerfile: NOT VERIFIED. Наличие файла не означает, что Railway worker работает. `railway.json` по-прежнему собирает API через Railpack и `npm run start:prod`. Отдельный `railway.worker.json` Railway сам к API не применяет.
+PV-VIDEO-008.5 собрал этот Dockerfile на Railway и запустил процесс. PV-VIDEO-008.6 образ не пересобирал. Скрипты `dist/ffmpeg-runtime-verify.js` и `dist/worker-shutdown-check.js` появятся в контейнере только после следующей сборки. `railway.json` по-прежнему собирает API через Railpack и `npm run start:prod`. Отдельный `railway.worker.json` Railway сам к API не применяет.
 
 ## Railway
 
-CLI нет, повторный вход не выполнялся. Неизвестно: тариф, CPU, RAM, временный диск, Volume, shutdown timeout и отдельный development worker.
+PV-VIDEO-008.5, service `video-worker-dev`, репозиторий `pacific-vido/backend`, ветка `main`, Railway Pro, одна реплика, публичного домена нет. InfrastructureReady = true. ProcessingReady = false. Очередь выключена.
 
-Владельцу проекта нужно проверить вручную, не меняя API service. Пошаговый список — в [railway-video-worker-deployment.md](railway-video-worker-deployment.md).
+Подтверждено на работающем контейнере:
 
-- тариф и лимиты CPU, RAM и эфемерного диска будущего worker;
-- на Hobby и Pro эфемерные 100 GB покрывают предварительные 14 GiB; Free и Trial с 1 GB не покрывают, Volume сам не создаётся;
-- draining 60 секунд больше `WORKER_SHUTDOWN_TIMEOUT_SECONDS` (сейчас 30);
-- отдельный development service, не production API;
-- образ с FFmpeg, в котором есть libx264, AAC и libwebp;
-- что worker не получает production `DATABASE_URL` и ключи R2, пока очередь не согласована.
+- Debian Linux;
+- FFmpeg 5.1.9 и FFprobe 5.1.9, libx264, AAC, libwebp;
+- временный диск 25 GiB, свободно около 24 GiB;
+- RAM в простое около 90 MiB, CPU в простое около 0;
+- `FFMPEG_THREADS=2`, `WORKER_CONCURRENCY=1`, `PORT=3010`, healthcheck `/live`;
+- потолок плана 32 vCPU / 32 GB RAM. Сервис на этот потолок не переводился.
+
+Ручной smoke test записал пятисекундное 1280×720 H.264/AAC MP4 размером 1,7 MB и WebP thumbnail размером 2,9 KB. Это не прогон application pipeline: encode plan, process runner и media validation на Railway не исполнялись. Linux `SIGTERM` основного worker не отправлялся.
+
+Локальная разработка остаётся на FFmpeg 9.1. Команды pipeline не используют `-hwaccel`, `-filter_complex` и `-fps_mode`. Перед `-i` стоит `-protocol_whitelist file`. Совместимость 5.1.9 с этими командами проверяет `npm run worker:verify:ffmpeg` (`node dist/ffmpeg-runtime-verify.js`) внутри контейнера, без PostgreSQL и R2. Локальный прогон 2026-12-15 на FFmpeg 9.1 прошёл: landscape с AAC и fast start, portrait без звука, rotation 270, fps=30, остановка по AbortSignal и по timeout. Проверка окружения дочернего процесса на Windows пропущена. Это не результат FFmpeg 5.1.9. Пока скрипт не прогнан на Railway, совместимость 5.1.9 с application pipeline не подтверждена. FFmpeg в образе не обновляется.
+
+Безопасный SIGTERM — `npm run worker:verify:shutdown` (`node dist/worker-shutdown-check.js`). Он поднимает отдельный процесс на свободном порту и во временном каталоге, не равном `VIDEO_TEMP_DIR` worker и не равном порту 3010. Основной worker не получает сигнал. На Windows скрипт завершается без сигнала.
+
+Пошаговое подключение staging PostgreSQL и R2 — в [railway-video-worker-deployment.md](railway-video-worker-deployment.md). Список `AGREED_STAGING_DATABASE_TARGETS` пуст, поэтому первая обработка видео на Railway ещё не разрешена.
 
 ## Pipeline
 
@@ -321,15 +339,15 @@ Job становится `CANCELLED`, `finished_at` задаётся, lease и `
 
 ## Отложенная очистка производных
 
-`OrphanSweeperService` выводит ключи из строки job: попытки `1..attempts`, fence попытки равен её номеру, потому что claim увеличивает `attempts` и `fence` вместе и больше их никто не пишет. Если пара разъехалась или `attempts` больше 10, строка не трогается. Объект удаляется только когда одновременно: ключ построен фабрикой, metadata `pv-job`, `pv-attempt` и `pv-fence` совпали, ключа нет в `video_files`, job уже не `RUNNING`, lease не активен, для терминального статуса задан `finished_at`, и с этого момента прошёл grace (по умолчанию 2 часа, не меньше часа передачи PutObject). `RUNNING`, в том числе с истёкшим lease, не удаляется: истечение lease не доказывает, что R2 закончил запись, а неизвестный commit ещё может висеть на этой строке. Отсутствие объекта не запоминается. Следующий цикл, в том числе после рестарта процесса, проверяет те же ключи снова. Цикл берёт не больше 20 jobs, не накладывается на себя и не держит блокировку PostgreSQL во время Head или Delete. Оригинал и квота оригиналов не меняются. Ошибка PostgreSQL или R2 оставляет объект.
+`OrphanSweeperService` выводит ключи из строки job: попытки `1..attempts`, fence попытки равен её номеру, потому что claim увеличивает `attempts` и `fence` вместе и больше их никто не пишет. Если пара разъехалась или `attempts` больше 10, строка не трогается. Объект удаляется только когда одновременно: ключ построен фабрикой, metadata `pv-job`, `pv-attempt` и `pv-fence` совпали, ключа нет в `video_files`, job уже не `RUNNING`, lease не активен, для терминального статуса задан `finished_at`, и с этого момента прошёл grace (по умолчанию 2 часа, не меньше часа передачи PutObject). `RUNNING`, в том числе с истёкшим lease, не удаляется: истечение lease не доказывает, что R2 закончил запись, а неизвестный commit ещё может висеть на этой строке. Отсутствие объекта не запоминается. Следующий цикл, в том числе после рестарта процесса, проверяет те же ключи снова. Один проход читает страницы по 20 jobs, не больше 50 страниц, с курсором `id` после последней строки. Короткая страница возвращает курсор в начало, поэтому старые попытки не остаются за первой страницей навсегда. Если страница не сдвигается, проход останавливается. Проход не накладывается на себя и не держит блокировку PostgreSQL во время Head или Delete. Оригинал и квота оригиналов не меняются. Ошибка PostgreSQL или R2 оставляет объект. Схема не менялась.
 
-По умолчанию sweeper не запускается. `WORKER_ORPHAN_SWEEP=on` без подтверждения, на production bucket или при `NODE_ENV=production` процесс не стартует.
+По умолчанию sweeper не запускается. `WORKER_ORPHAN_SWEEP=on` без подтверждения или на production bucket процесс не стартует. `NODE_ENV=production` разрешает только разобрать флаг, и только когда staging подтверждён целиком и bucket — `pacificvido-dev-videos`. Само удаление при этом остаётся выключенным, пока флаги sweeper не заданы.
 
 Отмена job по-прежнему не меняет `processing_status`. Предложение для отдельного согласования, этим этапом не включено: soft delete оставляет текущий статус, `USER_DISABLED` и `PLAYBACK_BLOCKED` переводят видео в `FAILED`, потеря lease при оставшихся попытках оставляет `PROCESSING`. Пока политика не согласована, зритель может видеть `PROCESSING` без активной job. `ABORT_OBJECT_REMAINS` и Retry Processing API не менялись.
 
 Production pipeline включается не снятием development guards. `PRODUCTION_PROCESSING_RELEASED` равен `false`. Даже полный набор будущих сигналов (`WORKER_PRODUCTION_PROCESSING=on`, production bucket, production `NODE_ENV`, очередь, processor, `WORKER_DATABASE_URL`, подтверждение инфраструктуры) сейчас завершает старт ошибкой. Инфраструктурный процесс с `NODE_ENV=production` и выключенным pipeline по-прежнему может слушать `/live`.
 
-`GET /live` — liveness, HTTP 200. `GET /ready` по-прежнему 503, пока `processingReady` ложен, то есть в инфраструктурном режиме всегда. Первый deployment healthcheck должен смотреть на `/live`, не на `/ready`. После включения development pipeline `/ready` становится 200 только вместе с FFmpeg, каталогом, PostgreSQL и `pacificvido-dev-videos`. Тело ответа по-прежнему только два флага. `/api/health` API не менялся.
+`GET /live` — liveness, HTTP 200. `GET /ready` по-прежнему 503, пока `processingReady` ложен, то есть в инфраструктурном режиме всегда. Первый deployment healthcheck должен смотреть на `/live`, не на `/ready`. После включения локального или staging pipeline `/ready` становится 200 только вместе с FFmpeg, каталогом, свободным местом, `SELECT 1` и `HeadBucket` на `pacificvido-dev-videos`. Тело ответа по-прежнему только два флага. `/api/health` API не менялся.
 
 Пошаговый запуск — в [railway-video-worker-deployment.md](railway-video-worker-deployment.md). `railway.json` API не менялся.
 
@@ -339,11 +357,23 @@ Production pipeline включается не снятием development guards.
 npm test
 npm run lint
 npm run build
+npm run worker:build
 npx prisma validate
 npm run test:integration:db
 npm run test:e2e
 npm run test:ffmpeg
 ```
+
+После `worker:build` в контейнере, без PostgreSQL и R2:
+
+```text
+node dist/ffmpeg-runtime-verify.js
+node dist/worker-shutdown-check.js
+```
+
+`node dist/database-ping.js` проверяет очередь: выключенная очередь печатает `postgres=not-requested` и завершается с кодом 0, не открывая соединение. Отказ guard — код 2, до подключения. Недоступная база — `postgres=unreachable` и код 1. URL не печатается.
+
+Локальный прогон `ffmpeg-runtime-verify.js` на FFmpeg 9.1 не заменяет прогон на Railway FFmpeg 5.1.9. `worker-shutdown-check.js` на Windows завершается без сигнала и не является проверкой Linux SIGTERM.
 
 `test:ffmpeg` opt-in и в `npm test` не входит. `npm run test:pipeline` тоже opt-in: нужен `INTEGRATION_DATABASE_CONFIRM=pacificvido-integration`, локальный `INTEGRATION_DATABASE_URL`, `PIPELINE_TEST_CONFIRM=pacificvido-pipeline` и `R2_DEV_INTEGRATION=confirm-pacificvido-dev-videos`. Без флагов файл пропускается, и это не считается успешным прогоном. `npm run test:pipeline:scenarios` запускает семь сценариев и пишет `test-results/pipeline-scenarios.json` плюс отдельный `test-results/pipeline-scenario-NN.json`. Один процесс со всеми семью на этой машине обрывался примерно через 100 секунд, до `afterAll`. Такой обрыв не считается успехом. Подтверждённый запуск — один сценарий на процесс: `node scripts/run-pipeline-scenarios.mjs "<точное имя>"`. В каждом таком процессе vitest показывает 6 skipped: это остальные имена того же файла, отфильтрованные `-t`, а не пропуск из-за отсутствия флагов. Выбранный тест при этом passed. Ненулевой код, `No test files found` или отсутствие строки `Tests N passed` делают сценарий неуспешным. Integration и e2e ходят только в локальную PostgreSQL, чьё имя содержит `test`, через `INTEGRATION_DATABASE_URL`. `DATABASE_URL` приложения подстановкой не служит. `npm run worker:build` собирает `dist/worker.js`.
 

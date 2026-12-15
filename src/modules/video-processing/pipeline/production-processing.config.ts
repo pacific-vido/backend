@@ -1,4 +1,5 @@
 import { PROD_VIDEO_BUCKET } from '../../storage/storage.constants.js';
+import { remoteStagingConfirmed } from '../queue/staging-database.js';
 
 /**
  * This release does not activate production processing. Removing the
@@ -39,14 +40,31 @@ export function productionSignalsPresent(env: NodeJS.ProcessEnv): boolean {
   if (env.R2_BUCKET === PROD_VIDEO_BUCKET) {
     return true;
   }
-  return env.NODE_ENV === 'production' && env.WORKER_PIPELINE === 'on';
+  return (
+    env.NODE_ENV === 'production' &&
+    env.WORKER_PIPELINE === 'on' &&
+    !remoteStagingConfirmed(env)
+  );
 }
 
 /**
  * Refuses every production signal. A complete checklist still does not start
  * the pipeline while PRODUCTION_PROCESSING_RELEASED is false.
+ * A fully confirmed remote staging request on the development bucket is not
+ * a production signal. Incomplete staging is refused here as staging, and
+ * the release flag stays false.
  */
 export function assertProductionProcessingUnavailable(env: NodeJS.ProcessEnv): void {
+  if (
+    env.WORKER_DATABASE_MODE === 'remote-staging' &&
+    env.WORKER_PRODUCTION_PROCESSING !== 'on' &&
+    env.R2_BUCKET !== PROD_VIDEO_BUCKET &&
+    env.NODE_ENV === 'production' &&
+    env.WORKER_PIPELINE === 'on' &&
+    !remoteStagingConfirmed(env)
+  ) {
+    throw new Error('Refusing remote staging: confirmation is incomplete');
+  }
   if (!productionSignalsPresent(env)) {
     return;
   }

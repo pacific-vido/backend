@@ -232,6 +232,31 @@ export function probeArguments(filename = 'original.input'): string[] {
   ];
 }
 
+/** Options that the pipeline must not grow into. FFmpeg 5.1 is the Railway binary. */
+const FFMPEG_51_BANNED_ARGUMENTS = [
+  '-hwaccel',
+  '-hwaccel_output_format',
+  '-vaapi_device',
+  '-filter_complex',
+  '-filter_complex_script',
+  '-fps_mode',
+] as const;
+
+export function assertFfmpeg51Arguments(args: readonly string[]): void {
+  for (const arg of args) {
+    if (FFMPEG_51_BANNED_ARGUMENTS.some((banned) => arg === banned)) {
+      throw new Error('FFmpeg argument is not in the 5.1 pipeline');
+    }
+  }
+  const inputAt = args.indexOf('-i');
+  if (inputAt >= 0) {
+    const whitelistAt = args.indexOf('-protocol_whitelist');
+    if (whitelistAt < 0 || whitelistAt > inputAt || args[whitelistAt + 1] !== 'file') {
+      throw new Error('FFmpeg input is missing protocol_whitelist file');
+    }
+  }
+}
+
 function readThreadCount(value: number): number {
   if (
     !Number.isInteger(value) ||

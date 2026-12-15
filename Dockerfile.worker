@@ -1,7 +1,7 @@
-# Future Railway worker image. railway.json still builds the API with Railpack.
-# This image was not built in PV-VIDEO-008.4: Docker is not available on the
-# development machine. NODE_ENV=production keeps the development pipeline off
-# until the service overrides it. It does not activate production processing.
+# Railway worker image. railway.json still builds the API with Railpack.
+# PV-VIDEO-008.5 built and started this image on Railway. PV-VIDEO-008.6 did
+# not rebuild it. NODE_ENV=production keeps the development pipeline off until
+# remote staging is fully confirmed. It does not activate production processing.
 FROM node:24.19.0-bookworm-slim AS build
 
 WORKDIR /app

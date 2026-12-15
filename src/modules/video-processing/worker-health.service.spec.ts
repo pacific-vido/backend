@@ -2,11 +2,14 @@ import { Logger } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import type { Response } from 'express';
 import { describe, expect, it, vi } from 'vitest';
+import { DEV_VIDEO_BUCKET } from '../storage/storage.constants.js';
 import { FfmpegCapabilities } from './ffmpeg/ffmpeg-capabilities.js';
+import { QueueDatabase } from './queue/queue-database.js';
 import { TemporaryStorage } from './temporary-storage/temporary-storage.js';
 import { WorkerHealthController } from './worker-health.controller.js';
 import { WorkerHealthService } from './worker-health.service.js';
 import { PROCESSING_QUEUE_ENABLED } from './worker.constants.js';
+import type { StorageService } from '../storage/storage.service.js';
 
 const readyReport = {
   ffmpegAvailable: true,
@@ -59,7 +62,52 @@ describe('WorkerHealthService', () => {
     expect(report.checks.tempDir).toBe(true);
     expect(report.checks.disk).toBe(false);
   });
+
+  it('stays not ready until postgres, storage, ffmpeg, and disk all answer', async () => {
+    const storage = {
+      isEnabled: () => true,
+      configuredBucket: () => DEV_VIDEO_BUCKET,
+      pingBucket: async () => true,
+    };
+    const ready = await healthWith(true, true, storage).readiness();
+    expect(ready.infrastructureReady).toBe(true);
+    expect(ready.processingReady).toBe(true);
+    expect(JSON.stringify(ready)).not.toContain('://');
+    expect(JSON.stringify(ready)).not.toContain('secret');
+
+    const storageDown = await healthWith(true, false, storage).readiness();
+    expect(storageDown.infrastructureReady).toBe(true);
+    expect(storageDown.processingReady).toBe(false);
+
+    const databaseDown = await healthWith(false, true, storage).readiness();
+    expect(databaseDown.infrastructureReady).toBe(false);
+    expect(databaseDown.processingReady).toBe(false);
+  });
 });
+
+function healthWith(
+  postgres: boolean,
+  storageUp: boolean,
+  storage: {
+    isEnabled: () => boolean;
+    configuredBucket: () => string;
+    pingBucket: () => Promise<boolean>;
+  },
+): WorkerHealthService {
+  return new WorkerHealthService(
+    { detect: async () => readyReport } as unknown as FfmpegCapabilities,
+    {
+      assertRoot: async () => undefined,
+      assertInfrastructureDisk: async () => undefined,
+    } as unknown as TemporaryStorage,
+    { ping: async () => postgres } as unknown as QueueDatabase,
+    { enabled: true },
+    {
+      ...storage,
+      pingBucket: async () => storageUp,
+    } as unknown as StorageService,
+  );
+}
 
 describe('WorkerHealthController', () => {
   it('returns 503 while processing is disabled, without paths or config', async () => {
@@ -97,5 +145,40 @@ describe('WorkerHealthController', () => {
     });
     expect(JSON.stringify(body)).not.toContain('ffmpeg');
     expect(controller.live()).toEqual({ live: true });
+  });
+
+  it('returns 200 only when infrastructure and processing are both ready', async () => {
+    const moduleRef = await Test.createTestingModule({
+      controllers: [WorkerHealthController],
+      providers: [
+        {
+          provide: WorkerHealthService,
+          useValue: {
+            liveness: () => ({ live: true }),
+            readiness: async () => ({
+              infrastructureReady: true,
+              processingReady: true,
+              checks: {
+                ffmpeg: true,
+                ffprobe: true,
+                encoders: true,
+                tempDir: true,
+                disk: true,
+                config: true,
+                postgres: true,
+                storage: true,
+              },
+            }),
+          },
+        },
+      ],
+    }).compile();
+    const controller = moduleRef.get(WorkerHealthController);
+    const response = { statusCode: 200, status(code: number) { this.statusCode = code; return this; } };
+    const body = await controller.ready(response as unknown as Response);
+    expect(response.statusCode).toBe(200);
+    expect(body).toEqual({ infrastructureReady: true, processingReady: true });
+    expect(Object.keys(body)).toEqual(['infrastructureReady', 'processingReady']);
+    expect(JSON.stringify(body)).not.toContain('postgres');
   });
 });

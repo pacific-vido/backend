@@ -55,6 +55,8 @@ export const MAX_FFMPEG_THREADS = 8;
 export const ORPHAN_SWEEP_CONFIRM_VALUE = 'pacificvido-orphan-sweep';
 export const DEFAULT_ORPHAN_GRACE_SECONDS = 2 * 60 * 60;
 export const ORPHAN_BATCH_LIMIT = 20;
+/** One sweep walks this many pages, then the next sweep continues or wraps. */
+export const ORPHAN_MAX_PAGES = 50;
 /** Claim never raises attempts above the configured max. Wider rows are left untouched. */
 export const ORPHAN_MAX_ATTEMPTS = 10;
 

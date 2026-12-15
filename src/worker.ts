@@ -14,37 +14,64 @@ export async function startWorker(): Promise<void> {
   resolveOrphanSweep(process.env);
   const startup = resolveQueueStartup(process.env);
   const pipeline = resolvePipelineStartup(process.env);
-  if (pipeline.mode === 'on' && startup.mode !== 'local') {
-    throw new Error('Refusing processing pipeline: processing queue is off');
-  }
-  const root =
-    startup.mode === 'off'
-      ? WorkerModule.forRoot()
-      : pipeline.mode === 'on'
-        ? WorkerModule.forPipeline({
-            databaseUrl: startup.url,
-            env: process.env,
-            r2: pipeline.r2,
-          })
-        : WorkerModule.forQueue({
-            databaseUrl: startup.url,
-            env: process.env,
-            processor: null,
-          });
+  const root = workerRoot(startup, pipeline);
   const app = await NestFactory.create(root, { abortOnError: false });
   app.enableShutdownHooks();
   const settings = app.get(WorkerSettings);
   await app.listen(settings.env.port, settings.env.listenHost);
-  const queueNote =
-    startup.mode === 'off'
-      ? 'Processing queue is disabled.'
-      : pipeline.mode === 'on'
-        ? 'Development processing pipeline is enabled.'
-        : 'Processing queue is not claiming jobs.';
   Logger.log(
-    `Worker infrastructure listening on ${settings.env.listenHost}:${settings.env.port}. ${queueNote}`,
+    `Worker infrastructure listening on ${settings.env.listenHost}:${settings.env.port}. ${startupNote(startup, pipeline)}`,
     'Worker',
   );
+}
+
+function workerRoot(
+  startup: ReturnType<typeof resolveQueueStartup>,
+  pipeline: ReturnType<typeof resolvePipelineStartup>,
+) {
+  if (pipeline.mode === 'on' && startup.mode === 'off') {
+    throw new Error('Refusing processing pipeline: processing queue is off');
+  }
+  if (startup.mode === 'staging' && pipeline.mode !== 'on') {
+    throw new Error('Refusing remote staging: processing pipeline is off');
+  }
+  if (startup.mode === 'off') {
+    return WorkerModule.forRoot();
+  }
+  if (pipeline.mode !== 'on') {
+    return WorkerModule.forQueue({
+      databaseUrl: startup.url,
+      env: process.env,
+      processor: null,
+    });
+  }
+  if (pipeline.target === 'remote-staging' && startup.mode !== 'staging') {
+    throw new Error('Refusing remote staging: database mode is not remote-staging');
+  }
+  if (pipeline.target === 'local' && startup.mode !== 'local') {
+    throw new Error('Refusing processing pipeline: database mode is not local');
+  }
+  return WorkerModule.forPipeline({
+    databaseUrl: startup.url,
+    env: process.env,
+    r2: pipeline.r2,
+  });
+}
+
+function startupNote(
+  startup: ReturnType<typeof resolveQueueStartup>,
+  pipeline: ReturnType<typeof resolvePipelineStartup>,
+): string {
+  if (startup.mode === 'off') {
+    return 'Processing queue is disabled.';
+  }
+  if (pipeline.mode === 'on' && pipeline.target === 'remote-staging') {
+    return 'Remote staging processing pipeline is enabled.';
+  }
+  if (pipeline.mode === 'on') {
+    return 'Development processing pipeline is enabled.';
+  }
+  return 'Processing queue is not claiming jobs.';
 }
 
 function isWorkerEntrypoint(): boolean {

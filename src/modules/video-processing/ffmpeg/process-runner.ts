@@ -16,7 +16,7 @@ import {
 import { WorkerError, WorkerErrorCode } from '../worker.errors.js';
 import { WorkerSettings } from '../worker.config.js';
 
-const SECRET_ENV_NAMES = [
+export const SECRET_ENV_NAMES = [
   'DATABASE_URL',
   'WORKER_DATABASE_URL',
   'JWT_SECRET',

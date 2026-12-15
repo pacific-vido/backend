@@ -1,12 +1,13 @@
 import { Injectable, Logger, type OnApplicationBootstrap, type OnModuleDestroy } from '@nestjs/common';
 import { DEV_VIDEO_BUCKET } from '../../storage/storage.constants.js';
 import type { HeadObjectResult } from '../../storage/storage.types.js';
-import { ORPHAN_BATCH_LIMIT } from '../worker.constants.js';
+import { ORPHAN_BATCH_LIMIT, ORPHAN_MAX_PAGES } from '../worker.constants.js';
 import type { OrphanJobSource } from '../queue/orphan-job.source.js';
 import { delayWithSignal } from '../queue/processing-delay.js';
 import {
   candidateKeys,
   lostAttemptNumbers,
+  nextOrphanCursor,
   orphanObjectDecision,
   type OrphanJobRow,
 } from './orphan-sweep.policy.js';
@@ -59,6 +60,7 @@ export class OrphanSweeperService {
       absent: 0,
       errors: 0,
     };
+    let cursor = this.afterId;
     try {
       if (this.options.bucket !== DEV_VIDEO_BUCKET) {
         report.errors += 1;
@@ -67,31 +69,45 @@ export class OrphanSweeperService {
       const now = input?.now ?? this.options.now?.() ?? new Date();
       const destructive = input?.destructive ?? this.options.destructive ?? false;
       const cutoff = new Date(now.getTime() - this.options.graceMs);
-      let rows: OrphanJobRow[];
-      try {
-        rows = await this.jobs.list({
-          cutoff,
-          limit: ORPHAN_BATCH_LIMIT,
-          afterId: this.afterId,
-        });
-      } catch (error: unknown) {
-        this.logger.error(`Orphan sweep read failed (${errorName(error)})`);
-        report.errors += 1;
-        return report;
-      }
-      if (rows.length < ORPHAN_BATCH_LIMIT) {
-        this.afterId = null;
-      } else {
-        this.afterId = rows[rows.length - 1]?.id ?? null;
-      }
-      for (const job of rows) {
-        if (input?.signal?.aborted) {
+      let pages = 0;
+      while (pages < ORPHAN_MAX_PAGES && !input?.signal?.aborted) {
+        pages += 1;
+        let rows: OrphanJobRow[];
+        try {
+          rows = await this.jobs.list({
+            cutoff,
+            limit: ORPHAN_BATCH_LIMIT,
+            afterId: cursor,
+          });
+        } catch (error: unknown) {
+          this.logger.error(`Orphan sweep read failed (${errorName(error)})`);
+          report.errors += 1;
           break;
         }
-        await this.sweepJob(job, now, destructive, input?.signal, report);
+        const ordered = [...rows].sort((left, right) =>
+          left.id < right.id ? -1 : left.id > right.id ? 1 : 0,
+        );
+        const page = ordered.slice(0, ORPHAN_BATCH_LIMIT);
+        const next = nextOrphanCursor(cursor, page, ORPHAN_BATCH_LIMIT);
+        let finishedPage = true;
+        for (const job of page) {
+          if (input?.signal?.aborted) {
+            finishedPage = false;
+            break;
+          }
+          await this.sweepJob(job, now, destructive, input?.signal, report);
+        }
+        if (!finishedPage) {
+          break;
+        }
+        cursor = next;
+        if (page.length < ORPHAN_BATCH_LIMIT || next === null) {
+          break;
+        }
       }
       return report;
     } finally {
+      this.afterId = cursor;
       this.active = false;
     }
   }

@@ -22,6 +22,7 @@ import {
   PIPELINE_BUCKET,
   PROCESSING_PIPELINE_MODE,
   assertDevelopmentPipeline,
+  assertRemoteStagingPipeline,
 } from './pipeline/pipeline.config.js';
 import { ProcessingPublicationService } from './pipeline/processing-publication.service.js';
 import { VideoImagesService } from './pipeline/video-images.service.js';
@@ -33,6 +34,7 @@ import {
   assertClaimProcessor,
   assertQueueDatabaseAllowed,
 } from './queue/processing-queue.config.js';
+import { readWorkerDatabaseMode } from './queue/staging-database.js';
 import { ProcessingQueueService } from './queue/processing-queue.service.js';
 import { PROCESSING_JOB_PROCESSOR } from './queue/processing-queue.types.js';
 import type { ProcessingJobProcessor } from './queue/processing-queue.types.js';
@@ -71,14 +73,22 @@ export class WorkerModule {
   }
 
   static forQueue(options: QueueModuleOptions): DynamicModule {
+    if (readWorkerDatabaseMode(options.env) === 'remote-staging') {
+      throw new Error('Refusing remote staging: processing pipeline is required');
+    }
     assertQueueDatabaseAllowed(options.databaseUrl, options.env);
     assertClaimProcessor(options.processor);
     return this.build(options, null);
   }
 
   static forPipeline(options: PipelineModuleOptions): DynamicModule {
+    const mode = readWorkerDatabaseMode(options.env);
     assertQueueDatabaseAllowed(options.databaseUrl, options.env);
-    assertDevelopmentPipeline(options.env, options.r2.R2_BUCKET);
+    if (mode === 'remote-staging') {
+      assertRemoteStagingPipeline(options.env, options.r2.R2_BUCKET);
+    } else {
+      assertDevelopmentPipeline(options.env, options.r2.R2_BUCKET);
+    }
     return this.build(
       {
         databaseUrl: options.databaseUrl,

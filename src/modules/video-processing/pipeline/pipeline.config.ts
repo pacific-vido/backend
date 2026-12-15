@@ -1,5 +1,9 @@
 import type { R2Environment } from '../../../config/env.validation.js';
 import { DEV_VIDEO_BUCKET } from '../../storage/storage.constants.js';
+import {
+  readWorkerDatabaseMode,
+  remoteStagingConfirmed,
+} from '../queue/staging-database.js';
 import { PIPELINE_CONFIRM_VALUE } from './processing-pipeline.types.js';
 
 export const PIPELINE_BUCKET = Symbol('PIPELINE_BUCKET');
@@ -12,11 +16,12 @@ const R2_SECRET = /^[!-~]{32,256}$/;
 
 export type PipelineStartup =
   | { mode: 'off' }
-  | { mode: 'on'; r2: R2Environment };
+  | { mode: 'on'; target: 'local' | 'remote-staging'; r2: R2Environment };
 
 /**
  * The real pipeline stays off unless the queue is also requested and a
- * separate confirmation flag is set. Production buckets and NODE_ENV are refused.
+ * separate confirmation flag is set. Local mode refuses NODE_ENV=production.
+ * Remote staging is a different path and still refuses the production bucket.
  */
 export function resolvePipelineStartup(env: NodeJS.ProcessEnv): PipelineStartup {
   const flag = env.WORKER_PIPELINE;
@@ -26,7 +31,10 @@ export function resolvePipelineStartup(env: NodeJS.ProcessEnv): PipelineStartup 
   if (flag !== 'on') {
     throw new Error('WORKER_PIPELINE must be on or off');
   }
-  return { mode: 'on', r2: readDevelopmentWorkerR2(env) };
+  if (readWorkerDatabaseMode(env) === 'remote-staging') {
+    return { mode: 'on', target: 'remote-staging', r2: readStagingWorkerR2(env) };
+  }
+  return { mode: 'on', target: 'local', r2: readDevelopmentWorkerR2(env) };
 }
 
 export function assertDevelopmentPipeline(env: NodeJS.ProcessEnv, bucket: string): void {
@@ -44,8 +52,26 @@ export function assertDevelopmentPipeline(env: NodeJS.ProcessEnv, bucket: string
   }
 }
 
+export function assertRemoteStagingPipeline(env: NodeJS.ProcessEnv, bucket: string): void {
+  if (!remoteStagingConfirmed(env)) {
+    throw new Error('Refusing remote staging: confirmation is incomplete');
+  }
+  if (bucket !== DEV_VIDEO_BUCKET || env.R2_BUCKET !== DEV_VIDEO_BUCKET) {
+    throw new Error('Refusing remote staging: bucket must be pacificvido-dev-videos');
+  }
+}
+
 export function readDevelopmentWorkerR2(env: NodeJS.ProcessEnv): R2Environment {
   assertDevelopmentPipeline(env, typeof env.R2_BUCKET === 'string' ? env.R2_BUCKET : '');
+  return readWorkerR2(env);
+}
+
+export function readStagingWorkerR2(env: NodeJS.ProcessEnv): R2Environment {
+  assertRemoteStagingPipeline(env, typeof env.R2_BUCKET === 'string' ? env.R2_BUCKET : '');
+  return readWorkerR2(env);
+}
+
+function readWorkerR2(env: NodeJS.ProcessEnv): R2Environment {
   const accountId = readField(env.R2_ACCOUNT_ID, R2_ACCOUNT, 'R2_ACCOUNT_ID');
   const accessKeyId = readField(env.R2_ACCESS_KEY_ID, R2_ACCESS_KEY, 'R2_ACCESS_KEY_ID');
   const secretAccessKey = readField(env.R2_SECRET_ACCESS_KEY, R2_SECRET, 'R2_SECRET_ACCESS_KEY');

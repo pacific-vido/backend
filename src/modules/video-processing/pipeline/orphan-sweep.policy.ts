@@ -5,6 +5,7 @@ import {
   thumbnailStorageKey,
 } from '../../storage/storage-key.factory.js';
 import { DEV_VIDEO_BUCKET } from '../../storage/storage.constants.js';
+import { remoteStagingConfirmed } from '../queue/staging-database.js';
 import {
   DEFAULT_ORPHAN_GRACE_SECONDS,
   ORPHAN_MAX_ATTEMPTS,
@@ -71,7 +72,7 @@ export function resolveOrphanSweep(env: NodeJS.ProcessEnv): { enabled: false } |
   if (env.WORKER_ORPHAN_SWEEP_CONFIRM !== ORPHAN_SWEEP_CONFIRM_VALUE) {
     throw new Error('Refusing orphan sweep: confirmation flag is missing');
   }
-  if (env.NODE_ENV === 'production') {
+  if (env.NODE_ENV === 'production' && !remoteStagingConfirmed(env)) {
     throw new Error('Refusing orphan sweep: production processing is not enabled');
   }
   if (env.R2_BUCKET !== DEV_VIDEO_BUCKET) {
@@ -82,6 +83,34 @@ export function resolveOrphanSweep(env: NodeJS.ProcessEnv): { enabled: false } |
   }
   const grace = readGrace(env.WORKER_ORPHAN_GRACE_SECONDS);
   return { enabled: true, graceSeconds: grace };
+}
+
+/**
+ * Keyset cursor. A short page wraps to the start so older attempts are
+ * scanned again. A full page that does not move forward also wraps, so the
+ * same first rows cannot spin forever.
+ */
+export function nextOrphanCursor(
+  afterId: string | null,
+  rows: readonly { id: string }[],
+  limit: number,
+): string | null {
+  if (rows.length < limit || rows.length === 0) {
+    return null;
+  }
+  let last = '';
+  let lastOriginal = '';
+  for (const row of rows) {
+    const id = row.id.toLowerCase();
+    if (id > last) {
+      last = id;
+      lastOriginal = row.id;
+    }
+  }
+  if (last.length === 0 || last === afterId?.toLowerCase()) {
+    return null;
+  }
+  return lastOriginal;
 }
 
 export function lostAttemptNumbers(

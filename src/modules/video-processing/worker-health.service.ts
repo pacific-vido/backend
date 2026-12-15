@@ -6,6 +6,8 @@ import { PROCESSING_PIPELINE_MODE } from './pipeline/pipeline.config.js';
 import { QueueDatabase } from './queue/queue-database.js';
 import { TemporaryStorage } from './temporary-storage/temporary-storage.js';
 
+const STORAGE_READY_TIMEOUT_MS = 3_000;
+
 export interface ProcessingPipelineMode {
   readonly enabled: true;
 }
@@ -21,6 +23,7 @@ export interface WorkerReadiness {
     disk: boolean;
     config: boolean;
     postgres?: boolean;
+    storage?: boolean;
   };
 }
 
@@ -89,9 +92,13 @@ export class WorkerHealthService implements OnApplicationBootstrap {
       checks.config &&
       databaseReady;
     const pipelineEnabled = this.pipelineMode?.enabled === true;
-    const storageReady =
-      this.objects?.isEnabled() === true &&
-      this.objects.configuredBucket() === DEV_VIDEO_BUCKET;
+    let storageReady = false;
+    if (pipelineEnabled && this.objects) {
+      const bucketOk =
+        this.objects.isEnabled() && this.objects.configuredBucket() === DEV_VIDEO_BUCKET;
+      storageReady = bucketOk && (await this.objects.pingBucket(STORAGE_READY_TIMEOUT_MS));
+      checks.storage = storageReady;
+    }
     return {
       infrastructureReady,
       processingReady: pipelineEnabled && infrastructureReady && storageReady && databaseReady,
