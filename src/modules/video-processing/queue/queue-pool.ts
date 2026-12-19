@@ -1,3 +1,5 @@
+import { UTC_SESSION_OPTIONS } from '../../../database/utc-session.js';
+
 /**
  * Worker queue pool. The API database client does not use this file.
  * Concurrency is 1. The cap covers claim, heartbeat, recovery, and one spare.
@@ -12,6 +14,7 @@ export interface QueuePoolConfig {
   connectionTimeoutMillis: number;
   max: number;
   idleTimeoutMillis: number;
+  options: string;
 }
 
 export function queuePoolConfig(connectionString: string): QueuePoolConfig {
@@ -20,5 +23,6 @@ export function queuePoolConfig(connectionString: string): QueuePoolConfig {
     connectionTimeoutMillis: QUEUE_CONNECTION_TIMEOUT_MS,
     max: QUEUE_POOL_MAX,
     idleTimeoutMillis: QUEUE_IDLE_TIMEOUT_MS,
+    options: UTC_SESSION_OPTIONS,
   };
 }

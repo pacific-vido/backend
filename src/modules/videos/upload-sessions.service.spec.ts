@@ -215,6 +215,26 @@ describe('UploadSessionsService', () => {
     expect(lifecycle.loadSnapshot).toHaveBeenCalled();
   });
 
+  it('rejects an invalid fingerprint before claiming completion', async () => {
+    const opened = snapshot({
+      status: VideoUploadSessionStatus.OPEN,
+      uploadId: 'create-id',
+    });
+    const { uploads, lifecycle } = service({
+      lifecycle: { loadSnapshot: vi.fn().mockResolvedValue(opened) },
+    });
+    await expect(
+      uploads.complete(
+        opened.ownerId,
+        opened.videoId,
+        opened.sessionId,
+        [{ partNumber: 1, etag: '"part"' }],
+        'not-a-fingerprint',
+      ),
+    ).rejects.toMatchObject({ response: { code: VideoCode.VALIDATION } });
+    expect(lifecycle.claim).not.toHaveBeenCalled();
+  });
+
   it('hides another user video', async () => {
     const opened = snapshot({
       status: VideoUploadSessionStatus.OPEN,

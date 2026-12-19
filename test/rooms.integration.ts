@@ -4,7 +4,6 @@ import {
   NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { PrismaService } from '../src/database/prisma.service.js';
 import { setBeforeGlobalAdminLockHook } from '../src/database/locks/global-role-lock.js';
@@ -22,6 +21,7 @@ import { RoomAccessService } from '../src/modules/rooms/services/room-access.ser
 import { RoomsService } from '../src/modules/rooms/rooms.service.js';
 import {
   applyIntegrationSchema,
+  createIntegrationPrisma,
   resolveIntegrationDatabase,
 } from './support/integration-database.js';
 
@@ -35,11 +35,7 @@ describe.skipIf(ready === undefined)('PostgreSQL rooms', () => {
 
   beforeAll(async () => {
     applyIntegrationSchema(url);
-    const adapter = new PrismaPg({
-      connectionString: url,
-      connectionTimeoutMillis: 5_000,
-    });
-    prisma = new PrismaClient({ adapter });
+    prisma = createIntegrationPrisma(url);
     await prisma.$connect();
   });
 

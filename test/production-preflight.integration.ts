@@ -1,4 +1,3 @@
-import { PrismaPg } from '@prisma/adapter-pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PrismaClient } from '../src/generated/prisma/client.js';
 import {
@@ -8,6 +7,7 @@ import {
 import { QueueDatabase } from '../src/modules/video-processing/queue/queue-database.js';
 import {
   applyIntegrationSchema,
+  createIntegrationPrisma,
   resolveIntegrationDatabase,
 } from './support/integration-database.js';
 
@@ -22,9 +22,7 @@ describe.skipIf(ready === undefined)('production preflight read-only transaction
   beforeAll(async () => {
     applyIntegrationSchema(url);
     db = new QueueDatabase(url);
-    inspect = new PrismaClient({
-      adapter: new PrismaPg({ connectionString: url, connectionTimeoutMillis: 5_000 }),
-    });
+    inspect = createIntegrationPrisma(url);
     await db.$connect();
     await inspect.$connect();
   });

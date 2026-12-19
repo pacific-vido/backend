@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import {
   PrismaClient,
@@ -24,6 +23,7 @@ import { publishProcessingResult } from '../src/modules/video-processing/pipelin
 import type { DerivativeRecord } from '../src/modules/video-processing/pipeline/processing-pipeline.types.js';
 import {
   applyIntegrationSchema,
+  createIntegrationPrisma,
   resolveIntegrationDatabase,
 } from './support/integration-database.js';
 
@@ -234,9 +234,7 @@ describe.skipIf(ready === undefined)('PostgreSQL processing publication', () => 
 });
 
 function connect(url: string): PrismaClient {
-  return new PrismaClient({
-    adapter: new PrismaPg({ connectionString: url, connectionTimeoutMillis: 5_000 }),
-  });
+  return createIntegrationPrisma(url);
 }
 
 interface Fixture {

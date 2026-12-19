@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import { InternalServerErrorException } from '@nestjs/common';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { PrismaService } from '../src/database/prisma.service.js';
 import { setBeforeGlobalAdminLockHook } from '../src/database/locks/global-role-lock.js';
@@ -15,6 +14,7 @@ import { BootstrapSuperAdminService } from '../src/modules/admin/bootstrap-super
 import { RefreshSessionService } from '../src/modules/auth/services/refresh-session.service.js';
 import {
   applyIntegrationSchema,
+  createIntegrationPrisma,
   resolveIntegrationDatabase,
 } from './support/integration-database.js';
 
@@ -28,11 +28,7 @@ describe.skipIf(ready === undefined)('PostgreSQL admin concurrency', () => {
 
   beforeAll(async () => {
     applyIntegrationSchema(url);
-    const adapter = new PrismaPg({
-      connectionString: url,
-      connectionTimeoutMillis: 5_000,
-    });
-    prisma = new PrismaClient({ adapter });
+    prisma = createIntegrationPrisma(url);
     await prisma.$connect();
   });
 

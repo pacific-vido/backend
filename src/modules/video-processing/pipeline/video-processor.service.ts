@@ -9,7 +9,10 @@ import {
   thumbnailStorageKey,
 } from '../../storage/storage-key.factory.js';
 import { isStorageError, StorageErrorCode } from '../../storage/storage.errors.js';
-import type { DerivativeObjectMetadata } from '../../storage/storage.types.js';
+import type {
+  DerivativeObjectMetadata,
+  HeadObjectResult,
+} from '../../storage/storage.types.js';
 import { planEncode } from '../ffmpeg/encode-plan.js';
 import type { MediaInspection } from '../ffmpeg/media-probe.js';
 import type {
@@ -28,7 +31,10 @@ import {
   classifyProcessingError,
   PipelineError,
 } from './processing-pipeline.errors.js';
-import { requiredFreeBytes } from './processing-pipeline.policy.js';
+import {
+  classifyDerivativeHead,
+  requiredFreeBytes,
+} from './processing-pipeline.policy.js';
 import type { DerivativeRecord, PipelineTimings } from './processing-pipeline.types.js';
 import { VideoImagesService } from './video-images.service.js';
 import { VideoTranscoderService } from './video-transcoder.service.js';
@@ -281,64 +287,17 @@ export class VideoProcessor implements ProcessingJobProcessor {
   }): Promise<void> {
     runUploadFault(input.storageKey);
     const bytes = await fileSize(input.filePath);
-    const existing = await this.storage.headObject({
+    await uploadVerifiedDerivative({
+      storage: this.storage,
+      filePath: input.filePath,
       storageKey: input.storageKey,
-      abortSignal: input.signal,
+      mimeType: input.mimeType,
+      identity: input.identity,
+      signal: input.signal,
+      stream: input.stream,
+      uploaded: input.uploaded,
+      bytes,
     });
-    if (existing.exists && existing.byteSize === bytes && existing.derivative?.jobId === input.identity.jobId && existing.derivative.attempt === input.identity.attempt && existing.derivative.fence === input.identity.fence && mimeMatches(existing.mimeType, input.mimeType)) {
-      input.uploaded.push({ key: input.storageKey, bytes, mimeType: input.mimeType });
-      return;
-    }
-    if (existing.exists) {
-      throw new PipelineError('uncertain', 'STORAGE_OPERATION_UNCERTAIN');
-    }
-    const body = input.stream ? createReadStream(input.filePath) : await readFile(input.filePath);
-    let etag: string;
-    try {
-      const put = await this.storage.putObject({
-        storageKey: input.storageKey,
-        body,
-        mimeType: input.mimeType,
-        contentLength: bytes,
-        derivative: input.identity,
-        abortSignal: input.signal,
-      });
-      etag = put.etag;
-    } catch (error: unknown) {
-      if (isStorageError(error) && error.code === StorageErrorCode.OPERATION_UNCERTAIN) {
-        const again = await this.storage.headObject({
-          storageKey: input.storageKey,
-          abortSignal: input.signal,
-        });
-        if (
-          again.exists &&
-          again.byteSize === bytes &&
-          again.derivative?.fence === input.identity.fence &&
-          again.derivative.attempt === input.identity.attempt &&
-          again.derivative.jobId === input.identity.jobId
-        ) {
-          input.uploaded.push({ key: input.storageKey, bytes, mimeType: input.mimeType });
-          return;
-        }
-      }
-      throw error;
-    }
-    const confirmed = await this.storage.headObject({
-      storageKey: input.storageKey,
-      abortSignal: input.signal,
-    });
-    if (
-      !confirmed.exists ||
-      confirmed.byteSize !== bytes ||
-      !mimeMatches(confirmed.mimeType, input.mimeType) ||
-      confirmed.derivative?.jobId !== input.identity.jobId ||
-      confirmed.derivative.attempt !== input.identity.attempt ||
-      confirmed.derivative.fence !== input.identity.fence ||
-      (confirmed.etag !== null && confirmed.etag !== etag)
-    ) {
-      throw new PipelineError('uncertain', 'STORAGE_OPERATION_UNCERTAIN');
-    }
-    input.uploaded.push({ key: input.storageKey, bytes, mimeType: input.mimeType });
   }
 
   private async report(input: {
@@ -416,8 +375,94 @@ function publicationState(
   return 'definite-failure';
 }
 
-function mimeMatches(actual: string | null, expected: string): boolean {
-  return actual?.split(';', 1)[0]?.trim().toLowerCase() === expected;
+export async function uploadVerifiedDerivative(input: {
+  storage: Pick<StorageService, 'headObject' | 'putObject'>;
+  filePath: string;
+  storageKey: string;
+  mimeType: string;
+  identity: DerivativeObjectMetadata;
+  signal: AbortSignal;
+  stream: boolean;
+  uploaded: Array<{ key: string; bytes: number; mimeType: string }>;
+  bytes: number;
+}): Promise<void> {
+  const existing = await input.storage.headObject({
+    storageKey: input.storageKey,
+    abortSignal: input.signal,
+  });
+  if (derivativeHeadMatches(existing, input)) {
+    input.uploaded.push({
+      key: input.storageKey,
+      bytes: input.bytes,
+      mimeType: input.mimeType,
+    });
+    return;
+  }
+  if (existing.exists) {
+    throw new PipelineError('uncertain', 'STORAGE_OPERATION_UNCERTAIN');
+  }
+  const body = input.stream ? createReadStream(input.filePath) : await readFile(input.filePath);
+  let etag: string;
+  try {
+    const put = await input.storage.putObject({
+      storageKey: input.storageKey,
+      body,
+      mimeType: input.mimeType,
+      contentLength: input.bytes,
+      derivative: input.identity,
+      abortSignal: input.signal,
+    });
+    etag = put.etag;
+  } catch (error: unknown) {
+    if (isStorageError(error) && error.code === StorageErrorCode.OPERATION_UNCERTAIN) {
+      const again = await input.storage.headObject({
+        storageKey: input.storageKey,
+        abortSignal: input.signal,
+      });
+      if (derivativeHeadMatches(again, input)) {
+        input.uploaded.push({
+          key: input.storageKey,
+          bytes: input.bytes,
+          mimeType: input.mimeType,
+        });
+        return;
+      }
+      throw new PipelineError('uncertain', 'STORAGE_OPERATION_UNCERTAIN');
+    }
+    throw error;
+  }
+  const confirmed = await input.storage.headObject({
+    storageKey: input.storageKey,
+    abortSignal: input.signal,
+  });
+  if (!derivativeHeadMatches(confirmed, input, etag)) {
+    throw new PipelineError('uncertain', 'STORAGE_OPERATION_UNCERTAIN');
+  }
+  input.uploaded.push({
+    key: input.storageKey,
+    bytes: input.bytes,
+    mimeType: input.mimeType,
+  });
+}
+
+function derivativeHeadMatches(
+  head: HeadObjectResult,
+  input: {
+    bytes: number;
+    mimeType: string;
+    identity: DerivativeObjectMetadata;
+  },
+  putEtag?: string,
+): boolean {
+  return (
+    classifyDerivativeHead({
+      expected: input.identity,
+      expectedBytes: input.bytes,
+      expectedMime: input.mimeType,
+      head,
+      putEtag,
+    }) === 'match'
+  );
 }
 
 async function fileSize(file: string): Promise<number> {

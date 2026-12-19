@@ -37,7 +37,13 @@ import {
   StaleUploadFence,
 } from './upload-test-hooks.js';
 import { UPLOAD_OPERATION_LEASE_MS, UPLOAD_SESSION_TTL_MS } from './upload-timing.js';
-import { VideoCode, videoHttp, videoNotFound, videoValidation } from './video-api.error.js';
+import {
+  VideoCode,
+  videoConflict,
+  videoHttp,
+  videoNotFound,
+  videoValidation,
+} from './video-api.error.js';
 
 const TRANSACTION_OPTIONS = { maxWait: 10_000, timeout: 15_000 } as const;
 
@@ -388,6 +394,7 @@ export class UploadLifecycleService {
     sessionId: string,
     kind: 'COMPLETE' | 'ABORT',
     now: Date,
+    fileFingerprint?: string,
   ): Promise<ClaimResult> {
     if (!isUuid(videoId) || !isUuid(sessionId) || !isUuid(actorId)) {
       return { type: 'not-found' };
@@ -413,7 +420,7 @@ export class UploadLifecycleService {
         ) {
           return { type: 'not-found' };
         }
-        return this.applyClaim(tx, snapshot, kind, now);
+        return this.applyClaim(tx, snapshot, kind, now, fileFingerprint);
       }, TRANSACTION_OPTIONS);
     } catch (error: unknown) {
       if (error instanceof HttpException) {
@@ -853,6 +860,7 @@ export class UploadLifecycleService {
     snapshot: UploadSnapshot,
     kind: 'COMPLETE' | 'ABORT',
     now: Date,
+    fileFingerprint?: string,
   ): Promise<ClaimResult> {
     if (kind === 'COMPLETE') {
       if (snapshot.status === VideoUploadSessionStatus.COMPLETED) {
@@ -883,6 +891,12 @@ export class UploadLifecycleService {
       }
       if (snapshot.uploadId === null) {
         return { type: 'conflict' };
+      }
+      if (
+        fileFingerprint !== undefined &&
+        fileFingerprint !== snapshot.fileFingerprint
+      ) {
+        throw videoConflict('The file fingerprint does not match this upload session.');
       }
       return this.writeClaim(tx, snapshot, VideoUploadSessionStatus.COMPLETING, now);
     }

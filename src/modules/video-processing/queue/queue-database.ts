@@ -1,6 +1,10 @@
 import { Injectable, Logger, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaClient } from '../../../generated/prisma/client.js';
+import {
+  assertUtcSession,
+  readSessionTimezone,
+} from '../../../database/utc-session.js';
 import { queuePoolConfig } from './queue-pool.js';
 
 export const WORKER_DATABASE_URL = Symbol('WORKER_DATABASE_URL');
@@ -23,7 +27,9 @@ export class QueueDatabase
     } catch (error: unknown) {
       const name = error instanceof Error ? error.name : 'Error';
       this.logger.error(`Database connection failed during startup (${name})`);
+      return;
     }
+    await assertUtcSession(() => readSessionTimezone(this));
   }
 
   async onModuleDestroy(): Promise<void> {
@@ -38,6 +44,7 @@ export class QueueDatabase
   async ping(): Promise<boolean> {
     try {
       await this.$queryRaw`SELECT 1`;
+      await assertUtcSession(() => readSessionTimezone(this));
       return true;
     } catch {
       return false;

@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import {
   Prisma,
@@ -12,6 +11,7 @@ import {
 } from '../src/generated/prisma/client.js';
 import {
   applyIntegrationSchema,
+  createIntegrationPrisma,
   resolveIntegrationDatabase,
 } from './support/integration-database.js';
 
@@ -54,11 +54,7 @@ describe.skipIf(ready === undefined)('PostgreSQL video foundation', () => {
 
   beforeAll(async () => {
     applyIntegrationSchema(url);
-    const adapter = new PrismaPg({
-      connectionString: url,
-      connectionTimeoutMillis: 5_000,
-    });
-    prisma = new PrismaClient({ adapter });
+    prisma = createIntegrationPrisma(url);
     await prisma.$connect();
   });
 

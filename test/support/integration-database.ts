@@ -1,6 +1,9 @@
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
+import { PrismaPg } from '@prisma/adapter-pg';
+import { PrismaClient } from '../../src/generated/prisma/client.js';
 import { assertLocalTestDatabase } from '../../src/database/local-database-guard.js';
+import { utcPoolConfig } from '../../src/database/utc-session.js';
 
 export type IntegrationDatabase =
   { status: 'skipped' } | { status: 'ready'; url: string };
@@ -39,6 +42,17 @@ export function assertSafeIntegrationUrl(
   env: NodeJS.ProcessEnv = process.env,
 ): void {
   assertLocalTestDatabase(url, env);
+}
+
+export function createIntegrationPrisma(url: string): PrismaClient {
+  assertSafeIntegrationUrl(url);
+  return new PrismaClient({
+    adapter: new PrismaPg(
+      utcPoolConfig(url, {
+        connectionTimeoutMillis: 5_000,
+      }),
+    ),
+  });
 }
 
 export function applyIntegrationSchema(url: string): void {

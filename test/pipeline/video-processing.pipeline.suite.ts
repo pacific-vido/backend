@@ -16,7 +16,6 @@ import {
 } from '@aws-sdk/client-s3';
 import { INestApplication, Logger } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { PrismaPg } from '@prisma/adapter-pg';
 import request from 'supertest';
 import type { App } from 'supertest/types.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -45,6 +44,7 @@ import { WorkerModule } from '../../src/modules/video-processing/video-processin
 import { WorkerHealthService } from '../../src/modules/video-processing/worker-health.service.js';
 import {
   applyIntegrationSchema,
+  createIntegrationPrisma,
   resolveIntegrationDatabase,
 } from '../support/integration-database.js';
 
@@ -84,11 +84,7 @@ describe.skipIf(database.status !== 'ready' || !optedIn)(
       ffprobe = findBinary('ffprobe');
       applyIntegrationSchema(url);
       tempRoot = await mkdtemp(path.join('D:\\', 'pv-pipeline-'));
-      const adapter = new PrismaPg({
-        connectionString: url,
-        connectionTimeoutMillis: 5_000,
-      });
-      prisma = new PrismaClient({ adapter });
+      prisma = createIntegrationPrisma(url);
       await prisma.$connect();
       const version = await prisma.$queryRaw<Array<{ version: string; encoding: string }>>`
         SELECT version(), current_setting('server_encoding') AS encoding

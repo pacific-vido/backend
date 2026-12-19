@@ -2,7 +2,6 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { Logger } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -31,6 +30,7 @@ import { createWorkerId } from '../src/modules/video-processing/queue/worker-ide
 import { WorkerModule } from '../src/modules/video-processing/video-processing.module.js';
 import {
   applyIntegrationSchema,
+  createIntegrationPrisma,
   resolveIntegrationDatabase,
 } from './support/integration-database.js';
 
@@ -599,12 +599,7 @@ describe.skipIf(ready === undefined)('PostgreSQL processing queue', () => {
 });
 
 function connect(url: string): PrismaClient {
-  return new PrismaClient({
-    adapter: new PrismaPg({
-      connectionString: url,
-      connectionTimeoutMillis: 5_000,
-    }),
-  });
+  return createIntegrationPrisma(url);
 }
 
 async function together<T>(left: () => Promise<T>, right: () => Promise<T>): Promise<[T, T]> {

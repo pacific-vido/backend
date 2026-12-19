@@ -258,6 +258,39 @@ describe('object identity and cleanup', () => {
         putEtag: '"a"',
       }),
     ).toBe('match');
+    expect(
+      classifyDerivativeHead({
+        expected: identity,
+        expectedBytes: 10,
+        expectedMime: 'video/mp4',
+        head: {
+          exists: true,
+          byteSize: 10,
+          mimeType: 'text/plain',
+          etag: '"a"',
+          lastModified: null,
+          sessionId: null,
+          derivative: identity,
+        },
+      }),
+    ).toBe('conflict');
+    expect(
+      classifyDerivativeHead({
+        expected: identity,
+        expectedBytes: 10,
+        expectedMime: 'video/mp4',
+        head: {
+          exists: true,
+          byteSize: 10,
+          mimeType: 'video/mp4',
+          etag: '"other"',
+          lastModified: null,
+          sessionId: null,
+          derivative: identity,
+        },
+        putEtag: '"a"',
+      }),
+    ).toBe('conflict');
     const key = renditionStorageKey(VIDEO, JOB, 1);
     expect(thumbnailStorageKey(VIDEO, JOB, 1)).not.toBe(key);
     expect(posterStorageKey(VIDEO, JOB, 2)).not.toBe(posterStorageKey(VIDEO, JOB, 1));
