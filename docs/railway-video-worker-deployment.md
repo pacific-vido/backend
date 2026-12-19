@@ -115,19 +115,19 @@ If the project is on Free or Trial, do not start the real pipeline on that servi
 
 | | Local integration | Remote staging | Production processing |
 | --- | --- | --- | --- |
-| Where | developer machine | Railway worker, after a reviewed allowlist entry | not in this release |
-| `WORKER_DATABASE_MODE` | unset or `local` | `remote-staging` | `production` is refused |
-| Database | localhost, name contains `test`, not `prod` | private `*.railway.internal:5432`, declared host/port/name, allowlist | refused |
-| Extra confirms | queue and pipeline | those, plus `pacificvido-remote-staging` and `pacificvido-staging-isolated` | not accepted |
-| `NODE_ENV` | not `production` | image default `production` is allowed when every staging flag is set | `production` with the pipeline and without a complete staging confirmation is refused |
-| Bucket | `pacificvido-dev-videos` | `pacificvido-dev-videos` | `pacificvido-prod-videos` is refused |
+| Where | developer machine | Railway worker, after a reviewed allowlist entry | existing production API, PostgreSQL, and `video-worker-dev`, only after the owner follows the runbook |
+| `WORKER_DATABASE_MODE` | unset or `local` | `remote-staging` | `production`, still closed without the release token |
+| Database | localhost, name contains `test`, not `prod` | private `*.railway.internal:5432`, declared host/port/name, allowlist | same private shape, declared host/port/name, Railway environment `production` |
+| Extra confirms | queue and pipeline | those, plus `pacificvido-remote-staging` and `pacificvido-staging-isolated` | release token, `pacificvido-production-processing`, and a canary scope |
+| `NODE_ENV` | not `production` | image default `production` is allowed when every staging flag is set | `production` is required and is not sufficient |
+| Bucket | `pacificvido-dev-videos` | `pacificvido-dev-videos` | `pacificvido-prod-videos` only |
 | Queue off | no connection | no connection | no connection |
 
-`PRODUCTION_PROCESSING_RELEASED` stays `false`. `WORKER_PRODUCTION_PROCESSING=on` and `R2_BUCKET=pacificvido-prod-videos` still refuse to start. Staging does not remove that gate.
+`PRODUCTION_PROCESSING_RELEASED` stays `false` in source. The runtime gate is `WORKER_PRODUCTION_RELEASE`, and a deploy does not set it. `WORKER_PRODUCTION_PROCESSING=on` or `R2_BUCKET=pacificvido-prod-videos` without the full production checklist still refuses to start. Staging does not remove that gate. The owner is not keeping a separate permanent staging platform. The production runbook is [production-video-rollout.md](production-video-rollout.md). Production processing has not been activated.
 
 ## PostgreSQL private network
 
-Create the staging database yourself. This repository does not create it and does not connect to the API database.
+The staging path below is unused. The owner decided not to create a permanent staging database. This repository does not create one and does not connect to production.
 
 The API keeps its own reference:
 
@@ -226,34 +226,18 @@ SMTP_PASSWORD
 JWT_SECRET
 ```
 
-R2 on the API is all five or none. A production API uses `R2_BUCKET=pacificvido-prod-videos`. Do not copy that bucket or those keys onto the worker. Do not point the worker `WORKER_DATABASE_URL` at the API database.
+R2 on the API is all five or none. A production API uses `R2_BUCKET=pacificvido-prod-videos`. Prefer a separate key pair for the worker, limited to that same bucket. Staging must not point `WORKER_DATABASE_URL` at the API database. Production uses its own `WORKER_DATABASE_URL` reference to the confirmed production Postgres service. It does not read the API `DATABASE_URL` as a fallback. Leave `DATABASE_URL` unset on the worker. Upload flags are in [production-video-rollout.md](production-video-rollout.md).
 
-## Future production configuration
+## Production configuration
 
-Not enabled. `PRODUCTION_PROCESSING_RELEASED` stays `false`. A later release would set, and would still need a separate decision:
-
-```text
-WORKER_DATABASE_URL=${{<production-postgres>.DATABASE_URL}}
-R2_ACCOUNT_ID=<production account>
-R2_ACCESS_KEY_ID=<production key>
-R2_SECRET_ACCESS_KEY=<production secret>
-R2_BUCKET=pacificvido-prod-videos
-R2_ENDPOINT=https://<production account>.r2.cloudflarestorage.com
-WORKER_PROCESSING_QUEUE=on
-WORKER_QUEUE_CONFIRM=pacificvido-queue
-WORKER_PIPELINE=on
-WORKER_PIPELINE_CONFIRM=pacificvido-pipeline
-WORKER_PRODUCTION_PROCESSING=on
-```
-
-The confirmation values and a production database allowlist are not accepted in this release. Setting them now makes the process refuse to start.
+Prepared, not activated. The variable blocks, the read-only preflight, the canary scope, and the emergency stop are in [production-video-rollout.md](production-video-rollout.md). Setting the production flags without `WORKER_PRODUCTION_RELEASE=pacificvido-production-released` still refuses to start before connecting. Do not deploy those flags until that runbook's preflight exits 0.
 
 ## Not yet allowed
 
-Do not deploy this Worker against production PostgreSQL or `pacificvido-prod-videos`. Do not send SIGTERM to the main worker. Do not create the staging database from this repository.
+Do not point this worker at production PostgreSQL or `pacificvido-prod-videos` until the owner follows [production-video-rollout.md](production-video-rollout.md). Do not send SIGTERM to the main worker from a shell script. Do not create a staging database from this repository. The owner is not adding a permanent staging platform.
 
-Production processing still needs a separate decision after the staging pipeline has actually published one video, the 5.1.9 application check has passed, and the Linux SIGTERM exercise has passed.
+The Railway FFmpeg and SIGTERM checks from PV-VIDEO-008.5 already passed. They are not a production processing run. The first application video on production R2 has not been processed.
 
 ## What this repository already did
 
-008.5 verified the image and the idle service. 008.6 adds the staging guards, the empty allowlist, the runtime scripts and this runbook. No new Railway deploy was made, no production database was contacted, and no production bucket was used. The running container does not yet contain the 008.6 scripts.
+008.5 verified the image and the idle service. 008.6 adds the staging guards, the empty allowlist, the runtime scripts and this runbook. 008.7 prepares the production canary and the read-only preflight. No new Railway deploy was made, no production database was contacted, and no production bucket was used. The running container does not contain the 008.6 or 008.7 code until the owner deploys it.

@@ -4,7 +4,7 @@ import {
   renditionStorageKey,
   thumbnailStorageKey,
 } from '../../storage/storage-key.factory.js';
-import { DEV_VIDEO_BUCKET } from '../../storage/storage.constants.js';
+import { DEV_VIDEO_BUCKET, PROD_VIDEO_BUCKET } from '../../storage/storage.constants.js';
 import { remoteStagingConfirmed } from '../queue/staging-database.js';
 import {
   DEFAULT_ORPHAN_GRACE_SECONDS,
@@ -71,6 +71,12 @@ export function resolveOrphanSweep(env: NodeJS.ProcessEnv): { enabled: false } |
   }
   if (env.WORKER_ORPHAN_SWEEP_CONFIRM !== ORPHAN_SWEEP_CONFIRM_VALUE) {
     throw new Error('Refusing orphan sweep: confirmation flag is missing');
+  }
+  if (env.R2_BUCKET === PROD_VIDEO_BUCKET) {
+    throw new Error('Refusing orphan sweep: bucket must be pacificvido-dev-videos');
+  }
+  if (env.WORKER_DATABASE_MODE === 'production' || env.WORKER_PRODUCTION_PROCESSING === 'on') {
+    throw new Error('Refusing orphan sweep: production deletion is not released');
   }
   if (env.NODE_ENV === 'production' && !remoteStagingConfirmed(env)) {
     throw new Error('Refusing orphan sweep: production processing is not enabled');

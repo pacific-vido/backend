@@ -24,10 +24,17 @@ import {
   assertDevelopmentPipeline,
   assertRemoteStagingPipeline,
 } from './pipeline/pipeline.config.js';
+import { assertProductionAuthorized } from './pipeline/production-processing.config.js';
+import { PROD_VIDEO_BUCKET } from '../storage/storage.constants.js';
 import { ProcessingPublicationService } from './pipeline/processing-publication.service.js';
 import { VideoImagesService } from './pipeline/video-images.service.js';
 import { VideoProcessor } from './pipeline/video-processor.service.js';
 import { VideoTranscoderService } from './pipeline/video-transcoder.service.js';
+import {
+  PROCESSING_CANARY_SCOPE,
+  PROCESSING_SCOPE_REQUIRED,
+  type ProcessingCanaryScope,
+} from './queue/processing-canary.js';
 import { ProcessingClaimService } from './queue/processing-claim.service.js';
 import { ProcessingLeaseService } from './queue/processing-lease.service.js';
 import {
@@ -73,18 +80,28 @@ export class WorkerModule {
   }
 
   static forQueue(options: QueueModuleOptions): DynamicModule {
-    if (readWorkerDatabaseMode(options.env) === 'remote-staging') {
+    const mode = readWorkerDatabaseMode(options.env);
+    if (mode === 'remote-staging') {
       throw new Error('Refusing remote staging: processing pipeline is required');
+    }
+    if (mode === 'production') {
+      throw new Error('Refusing production processing: processing pipeline is off');
     }
     assertQueueDatabaseAllowed(options.databaseUrl, options.env);
     assertClaimProcessor(options.processor);
-    return this.build(options, null);
+    return this.build(options, null, null);
   }
 
   static forPipeline(options: PipelineModuleOptions): DynamicModule {
     const mode = readWorkerDatabaseMode(options.env);
     assertQueueDatabaseAllowed(options.databaseUrl, options.env);
-    if (mode === 'remote-staging') {
+    let scope: ProcessingCanaryScope | null = null;
+    if (mode === 'production') {
+      scope = assertProductionAuthorized(options.env);
+      if (options.r2.R2_BUCKET !== PROD_VIDEO_BUCKET) {
+        throw new Error('Refusing production processing: bucket must be pacificvido-prod-videos');
+      }
+    } else if (mode === 'remote-staging') {
       assertRemoteStagingPipeline(options.env, options.r2.R2_BUCKET);
     } else {
       assertDevelopmentPipeline(options.env, options.r2.R2_BUCKET);
@@ -96,10 +113,15 @@ export class WorkerModule {
         processor: null,
       },
       options.r2,
+      scope,
     );
   }
 
-  private static build(queue: QueueModuleOptions | null, r2: R2Environment | null = null): DynamicModule {
+  private static build(
+    queue: QueueModuleOptions | null,
+    r2: R2Environment | null = null,
+    scope: ProcessingCanaryScope | null = null,
+  ): DynamicModule {
     const providers: Provider[] = [
       WorkerSettings,
       ProcessRunner,
@@ -162,6 +184,12 @@ export class WorkerModule {
     }
     if (queue !== null) {
       providers.push(...databaseProviders(queue.databaseUrl));
+    }
+    if (scope !== null) {
+      providers.push(
+        { provide: PROCESSING_CANARY_SCOPE, useValue: scope },
+        { provide: PROCESSING_SCOPE_REQUIRED, useValue: true },
+      );
     }
     return {
       module: WorkerModule,

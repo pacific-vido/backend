@@ -35,7 +35,7 @@ export interface DatabaseIdentity {
   name: string;
 }
 
-export type WorkerDatabaseMode = 'local' | 'remote-staging';
+export type WorkerDatabaseMode = 'local' | 'remote-staging' | 'production';
 
 /**
  * Flags that distinguish a remote staging request from production processing.
@@ -64,9 +64,9 @@ export function readWorkerDatabaseMode(env: NodeJS.ProcessEnv): WorkerDatabaseMo
     return 'remote-staging';
   }
   if (value === DATABASE_MODE_PRODUCTION) {
-    throw new Error('Refusing processing queue: production database mode is not available');
+    return 'production';
   }
-  throw new Error('WORKER_DATABASE_MODE must be local or remote-staging');
+  throw new Error('WORKER_DATABASE_MODE must be local, remote-staging, or production');
 }
 
 /**

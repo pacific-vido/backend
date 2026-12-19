@@ -38,7 +38,7 @@ describe('UploadSweeperService', () => {
       { recoverInitializing } as never,
       { isEnabled: () => true } as never,
     );
-    const now = new Date('2026-12-14T12:00:00.000Z');
+    const now = new Date('2026-06-01T12:00:00.000Z');
     const first = sweeper.sweep(now);
     await vi.waitFor(() => {
       expect(recoverInitializing).toHaveBeenCalledTimes(1);
@@ -121,10 +121,11 @@ describe('UploadSweeperService', () => {
 
   it('does not release an expired reservation when the object is uncertain or appears after abort', async () => {
     const sessionId = '22222222-2222-4222-8222-222222222222';
+    const now = new Date('2026-06-01T12:00:00.000Z');
     const snapshot = {
       sessionId,
       status: 'OPEN',
-      expiresAt: new Date('2026-12-14T11:00:00.000Z'),
+      expiresAt: new Date(now.getTime() - 60 * 60 * 1000),
       uploadId: 'create-id',
       storageKey: 'videos/11111111-1111-4111-8111-111111111111/original/22222222-2222-4222-8222-222222222222',
     };
@@ -145,7 +146,6 @@ describe('UploadSweeperService', () => {
       { inspectObject } as never,
       { isEnabled: () => true, abortMultipartUpload } as never,
     );
-    const now = new Date('2026-12-14T12:00:00.000Z');
     await expect(sweeper.sweep(now)).resolves.toBe(1);
     expect(abortMultipartUpload).not.toHaveBeenCalled();
     expect(expireOpen).not.toHaveBeenCalled();

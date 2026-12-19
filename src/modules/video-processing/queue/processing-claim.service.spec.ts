@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { PrismaClient } from '../../../generated/prisma/client.js';
 import { claimNextJob } from './processing-claim.service.js';
+import type { ProcessingCanaryScope } from './processing-canary.js';
 import { heartbeatJob } from './processing-lease.service.js';
 import type { ClaimedProcessingJob } from './processing-queue.types.js';
 
@@ -49,6 +50,25 @@ describe('processing claim SQL', () => {
     expect(sql).not.toContain('FROM videos');
     expect(sql).not.toContain('worker-a');
     expect(captured.calls[0]?.values).toEqual(['worker-a', 60]);
+  });
+
+  it('filters a canary job before the update that changes attempts and fence', async () => {
+    const captured = capture([]);
+    const scope: ProcessingCanaryScope = {
+      userId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      videoId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+      jobId: null,
+    };
+    await expect(claimNextJob(captured.db, 'worker-a', 60, scope)).resolves.toBeNull();
+    const sql = captured.calls[0]?.sql ?? '';
+    const updateAt = sql.indexOf('UPDATE video_processing_jobs');
+    const ownerAt = sql.indexOf('video.owner_id');
+    expect(ownerAt).toBeGreaterThan(-1);
+    expect(updateAt).toBeGreaterThan(ownerAt);
+    expect(sql).toContain('FOR UPDATE OF job SKIP LOCKED');
+    expect(sql).not.toContain('prod-secret');
+    expect(captured.calls[0]?.values).toContain(scope.userId);
+    expect(captured.calls[0]?.values).toContain(scope.videoId);
   });
 
   it('rejects a worker id that could carry a credential', async () => {

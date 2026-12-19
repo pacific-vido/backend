@@ -23,6 +23,7 @@
     "worker:verify:ffmpeg": "node dist/ffmpeg-runtime-verify.js",
     "worker:verify:shutdown": "node dist/worker-shutdown-check.js",
     "worker:ping:database": "node dist/database-ping.js",
+    "worker:preflight": "node dist/production-video-preflight.js",
     "test:ffmpeg": "vitest run --config ./vitest.config.ffmpeg.ts",
     "email:verify": "nest build && node dist/modules/email/verify-smtp.js",
     "admin:bootstrap": "nest build && node dist/cli/bootstrap-super-admin.js",

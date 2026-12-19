@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { StorageError, StorageErrorCode } from '../storage/storage.errors.js';
 import {
   VideoModerationStatus,
@@ -13,6 +13,16 @@ import { UPLOAD_PART_RATE_MAX } from './upload-timing.js';
 import { VideoCode } from './video-api.error.js';
 
 const fingerprint = 'cd'.repeat(32);
+const NOW = new Date('2026-06-01T12:00:00.000Z');
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(NOW);
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 function snapshot(overrides: Partial<UploadSnapshot> = {}): UploadSnapshot {
   return {
@@ -32,7 +42,7 @@ function snapshot(overrides: Partial<UploadSnapshot> = {}): UploadSnapshot {
     partCount: 1,
     mimeType: 'video/mp4',
     fileFingerprint: fingerprint,
-    expiresAt: new Date('2026-12-15T12:00:00.000Z'),
+    expiresAt: new Date(NOW.getTime() + 60 * 60 * 1000),
     fence: 0,
     operationId: null,
     leaseUntil: null,
@@ -41,7 +51,7 @@ function snapshot(overrides: Partial<UploadSnapshot> = {}): UploadSnapshot {
     storageKey:
       'videos/11111111-1111-4111-8111-111111111111/original/22222222-2222-4222-8222-222222222222',
     bucket: 'pacificvido-dev-videos',
-    createdAt: new Date('2026-12-14T12:00:00.000Z'),
+    createdAt: NOW,
     resolvedAt: null,
     ...overrides,
   };

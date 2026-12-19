@@ -1,8 +1,7 @@
 import { Inject, Injectable, Logger, Optional, type OnApplicationBootstrap } from '@nestjs/common';
-import { DEV_VIDEO_BUCKET } from '../storage/storage.constants.js';
 import { StorageService } from '../storage/storage.service.js';
 import { FfmpegCapabilities } from './ffmpeg/ffmpeg-capabilities.js';
-import { PROCESSING_PIPELINE_MODE } from './pipeline/pipeline.config.js';
+import { PIPELINE_BUCKET, PROCESSING_PIPELINE_MODE } from './pipeline/pipeline.config.js';
 import { QueueDatabase } from './queue/queue-database.js';
 import { TemporaryStorage } from './temporary-storage/temporary-storage.js';
 
@@ -37,6 +36,7 @@ export class WorkerHealthService implements OnApplicationBootstrap {
     @Optional() @Inject(QueueDatabase) private readonly database?: QueueDatabase,
     @Optional() @Inject(PROCESSING_PIPELINE_MODE) private readonly pipelineMode?: ProcessingPipelineMode,
     @Optional() @Inject(StorageService) private readonly objects?: StorageService,
+    @Optional() @Inject(PIPELINE_BUCKET) private readonly pipelineBucket?: string,
   ) {}
 
   liveness(): { live: true } {
@@ -95,7 +95,9 @@ export class WorkerHealthService implements OnApplicationBootstrap {
     let storageReady = false;
     if (pipelineEnabled && this.objects) {
       const bucketOk =
-        this.objects.isEnabled() && this.objects.configuredBucket() === DEV_VIDEO_BUCKET;
+        this.pipelineBucket !== undefined &&
+        this.objects.isEnabled() &&
+        this.objects.configuredBucket() === this.pipelineBucket;
       storageReady = bucketOk && (await this.objects.pingBucket(STORAGE_READY_TIMEOUT_MS));
       checks.storage = storageReady;
     }

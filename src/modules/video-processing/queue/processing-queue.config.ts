@@ -1,4 +1,5 @@
 import { assertLocalTestDatabase } from '../../../database/local-database-guard.js';
+import { assertProductionAuthorized } from '../pipeline/production-processing.config.js';
 import { QUEUE_CONFIRM_VALUE } from '../worker.constants.js';
 import type { ProcessingJobProcessor } from './processing-queue.types.js';
 import {
@@ -11,7 +12,8 @@ import {
 export type QueueStartup =
   | { mode: 'off' }
   | { mode: 'local'; url: string }
-  | { mode: 'staging'; url: string };
+  | { mode: 'staging'; url: string }
+  | { mode: 'production'; url: string };
 
 /**
  * The ordinary process leaves the queue off, including when a database URL
@@ -35,18 +37,31 @@ export function resolveQueueStartup(
     throw new Error('Refusing processing queue: WORKER_DATABASE_URL is required');
   }
   const mode = assertQueueDatabaseAllowed(url, env, targets);
-  return mode === 'remote-staging' ? { mode: 'staging', url } : { mode: 'local', url };
+  if (mode === 'remote-staging') {
+    return { mode: 'staging', url };
+  }
+  if (mode === 'production') {
+    return { mode: 'production', url };
+  }
+  return { mode: 'local', url };
 }
 
 export function assertQueueDatabaseAllowed(
   url: string,
   env: NodeJS.ProcessEnv,
   targets: readonly StagingDatabaseTarget[] = AGREED_STAGING_DATABASE_TARGETS,
-): 'local' | 'remote-staging' {
+): 'local' | 'remote-staging' | 'production' {
   if (env.WORKER_QUEUE_CONFIRM !== QUEUE_CONFIRM_VALUE) {
     throw new Error('Refusing processing queue: confirmation flag is missing');
   }
   const mode = readWorkerDatabaseMode(env);
+  if (mode === 'production') {
+    if (url !== env.WORKER_DATABASE_URL) {
+      throw new Error('Refusing production processing: WORKER_DATABASE_URL is required');
+    }
+    assertProductionAuthorized(env);
+    return 'production';
+  }
   if (mode === 'remote-staging') {
     assertRemoteStagingDatabase(url, env, targets);
     return 'remote-staging';

@@ -1,9 +1,10 @@
 import type { R2Environment } from '../../../config/env.validation.js';
-import { DEV_VIDEO_BUCKET } from '../../storage/storage.constants.js';
+import { DEV_VIDEO_BUCKET, PROD_VIDEO_BUCKET } from '../../storage/storage.constants.js';
 import {
   readWorkerDatabaseMode,
   remoteStagingConfirmed,
 } from '../queue/staging-database.js';
+import { assertProductionAuthorized } from './production-processing.config.js';
 import { PIPELINE_CONFIRM_VALUE } from './processing-pipeline.types.js';
 
 export const PIPELINE_BUCKET = Symbol('PIPELINE_BUCKET');
@@ -16,7 +17,7 @@ const R2_SECRET = /^[!-~]{32,256}$/;
 
 export type PipelineStartup =
   | { mode: 'off' }
-  | { mode: 'on'; target: 'local' | 'remote-staging'; r2: R2Environment };
+  | { mode: 'on'; target: 'local' | 'remote-staging' | 'production'; r2: R2Environment };
 
 /**
  * The real pipeline stays off unless the queue is also requested and a
@@ -31,7 +32,11 @@ export function resolvePipelineStartup(env: NodeJS.ProcessEnv): PipelineStartup 
   if (flag !== 'on') {
     throw new Error('WORKER_PIPELINE must be on or off');
   }
-  if (readWorkerDatabaseMode(env) === 'remote-staging') {
+  const mode = readWorkerDatabaseMode(env);
+  if (mode === 'production') {
+    return { mode: 'on', target: 'production', r2: readProductionWorkerR2(env) };
+  }
+  if (mode === 'remote-staging') {
     return { mode: 'on', target: 'remote-staging', r2: readStagingWorkerR2(env) };
   }
   return { mode: 'on', target: 'local', r2: readDevelopmentWorkerR2(env) };
@@ -63,20 +68,35 @@ export function assertRemoteStagingPipeline(env: NodeJS.ProcessEnv, bucket: stri
 
 export function readDevelopmentWorkerR2(env: NodeJS.ProcessEnv): R2Environment {
   assertDevelopmentPipeline(env, typeof env.R2_BUCKET === 'string' ? env.R2_BUCKET : '');
-  return readWorkerR2(env);
+  return readWorkerR2(env, DEV_VIDEO_BUCKET);
 }
 
 export function readStagingWorkerR2(env: NodeJS.ProcessEnv): R2Environment {
   assertRemoteStagingPipeline(env, typeof env.R2_BUCKET === 'string' ? env.R2_BUCKET : '');
-  return readWorkerR2(env);
+  return readWorkerR2(env, DEV_VIDEO_BUCKET);
 }
 
-function readWorkerR2(env: NodeJS.ProcessEnv): R2Environment {
+export function readProductionWorkerR2(env: NodeJS.ProcessEnv): R2Environment {
+  assertProductionAuthorized(env);
+  if (env.R2_BUCKET !== PROD_VIDEO_BUCKET) {
+    throw new Error('Refusing production processing: bucket must be pacificvido-prod-videos');
+  }
+  return readWorkerR2(env, PROD_VIDEO_BUCKET);
+}
+
+function readWorkerR2(
+  env: NodeJS.ProcessEnv,
+  bucket: typeof DEV_VIDEO_BUCKET | typeof PROD_VIDEO_BUCKET,
+): R2Environment {
   const accountId = readField(env.R2_ACCOUNT_ID, R2_ACCOUNT, 'R2_ACCOUNT_ID');
   const accessKeyId = readField(env.R2_ACCESS_KEY_ID, R2_ACCESS_KEY, 'R2_ACCESS_KEY_ID');
   const secretAccessKey = readField(env.R2_SECRET_ACCESS_KEY, R2_SECRET, 'R2_SECRET_ACCESS_KEY');
-  if (env.R2_BUCKET !== DEV_VIDEO_BUCKET) {
-    throw new Error('Refusing processing pipeline: bucket must be pacificvido-dev-videos');
+  if (env.R2_BUCKET !== bucket) {
+    throw new Error(
+      bucket === PROD_VIDEO_BUCKET
+        ? 'Refusing production processing: bucket must be pacificvido-prod-videos'
+        : 'Refusing processing pipeline: bucket must be pacificvido-dev-videos',
+    );
   }
   const endpoint = `https://${accountId}.r2.cloudflarestorage.com`;
   if (env.R2_ENDPOINT !== endpoint) {
@@ -86,7 +106,7 @@ function readWorkerR2(env: NodeJS.ProcessEnv): R2Environment {
     R2_ACCOUNT_ID: accountId,
     R2_ACCESS_KEY_ID: accessKeyId,
     R2_SECRET_ACCESS_KEY: secretAccessKey,
-    R2_BUCKET: DEV_VIDEO_BUCKET,
+    R2_BUCKET: bucket,
     R2_ENDPOINT: endpoint,
   };
 }

@@ -13,6 +13,7 @@ import {
   videoCreateRequestHash,
 } from './domain/request-hash.js';
 import type { ClientUploadPart } from './domain/upload-parts.js';
+import { resolveVideoUploads, uploadActorAllowed } from './upload-access.js';
 import { ownsVideo } from './policies/video-access.policy.js';
 import { UploadLifecycleService } from './upload-lifecycle.service.js';
 import { UploadRateLimitService } from './upload-rate-limit.service.js';
@@ -77,6 +78,7 @@ export class UploadSessionsService {
     idempotencyKey: string | undefined,
     now = new Date(),
   ): Promise<CreatedUpload> {
+    this.assertProductionUpload(actorId);
     const parsed = this.parseCreate(input);
     const key = this.readIdempotencyKey(idempotencyKey);
     const requestHash = videoCreateRequestHash({
@@ -110,6 +112,7 @@ export class UploadSessionsService {
     idempotencyKey: string | undefined,
     now = new Date(),
   ): Promise<CreatedUpload> {
+    this.assertProductionUpload(actorId);
     const declaredByteSize = this.parseByteSize(input.declaredByteSize);
     const mimeType = this.parseMime(input.mimeType);
     const fileFingerprint = this.parseFingerprint(input.fileFingerprint);
@@ -149,6 +152,7 @@ export class UploadSessionsService {
     fileFingerprint: string | undefined,
     now = new Date(),
   ): Promise<UploadSessionBody> {
+    this.assertProductionUpload(actorId);
     const snapshot = await this.requireOwnerSession(actorId, videoId, sessionId);
     const fingerprintMatches = this.fingerprintAllows(snapshot, fileFingerprint);
     const confirmed = fingerprintMatches
@@ -184,6 +188,7 @@ export class UploadSessionsService {
     fileFingerprint: string | undefined,
     now = new Date(),
   ): Promise<{ parts: UploadPartUrl[] }> {
+    this.assertProductionUpload(actorId);
     const snapshot = await this.requireOwnerSession(actorId, videoId, sessionId);
     this.assertFingerprint(snapshot, fileFingerprint);
     if (!this.resumable(snapshot, now)) {
@@ -212,6 +217,7 @@ export class UploadSessionsService {
     fileFingerprint: string | undefined,
     now = new Date(),
   ): Promise<UploadTerminalBody> {
+    this.assertProductionUpload(actorId);
     this.assertClientParts(clientParts);
     const claimed = await this.lifecycle.claim(
       actorId,
@@ -637,6 +643,21 @@ export class UploadSessionsService {
 
   private definiteCreateFailure(error: unknown): boolean {
     return isStorageError(error) && DEFINITE_CREATE.has(error.code);
+  }
+
+  /**
+   * Production new uploads and continuation stay on the server allowlist.
+   * Abort is not checked here, so the owner can still cancel their session.
+   */
+  private assertProductionUpload(actorId: string): void {
+    if (uploadActorAllowed(resolveVideoUploads(process.env), actorId, 'continue')) {
+      return;
+    }
+    throw videoHttp(
+      HttpStatus.FORBIDDEN,
+      VideoCode.FORBIDDEN,
+      'Video uploads are disabled.',
+    );
   }
 }
 

@@ -35,6 +35,9 @@ function workerRoot(
   if (startup.mode === 'staging' && pipeline.mode !== 'on') {
     throw new Error('Refusing remote staging: processing pipeline is off');
   }
+  if (startup.mode === 'production' && pipeline.mode !== 'on') {
+    throw new Error('Refusing production processing: processing pipeline is off');
+  }
   if (startup.mode === 'off') {
     return WorkerModule.forRoot();
   }
@@ -44,6 +47,9 @@ function workerRoot(
       env: process.env,
       processor: null,
     });
+  }
+  if (pipeline.target === 'production' && startup.mode !== 'production') {
+    throw new Error('Refusing production processing: database mode is not production');
   }
   if (pipeline.target === 'remote-staging' && startup.mode !== 'staging') {
     throw new Error('Refusing remote staging: database mode is not remote-staging');
@@ -64,6 +70,9 @@ function startupNote(
 ): string {
   if (startup.mode === 'off') {
     return 'Processing queue is disabled.';
+  }
+  if (pipeline.mode === 'on' && pipeline.target === 'production') {
+    return 'Production canary processing pipeline is enabled.';
   }
   if (pipeline.mode === 'on' && pipeline.target === 'remote-staging') {
     return 'Remote staging processing pipeline is enabled.';

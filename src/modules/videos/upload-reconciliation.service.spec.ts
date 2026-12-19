@@ -9,6 +9,8 @@ import {
 import { UploadReconciliationService } from './upload-reconciliation.service.js';
 import type { UploadSnapshot } from './upload-snapshot.js';
 
+const NOW = new Date('2026-06-01T12:00:00.000Z');
+
 function snapshot(overrides: Partial<UploadSnapshot> = {}): UploadSnapshot {
   return {
     videoId: '11111111-1111-4111-8111-111111111111',
@@ -27,16 +29,16 @@ function snapshot(overrides: Partial<UploadSnapshot> = {}): UploadSnapshot {
     partCount: 1,
     mimeType: 'video/mp4',
     fileFingerprint: 'ab'.repeat(32),
-    expiresAt: new Date('2026-12-15T12:00:00.000Z'),
+    expiresAt: new Date(NOW.getTime() + 24 * 60 * 60 * 1000),
     fence: 1,
     operationId: '44444444-4444-4444-8444-444444444444',
-    leaseUntil: new Date('2026-12-14T12:03:00.000Z'),
+    leaseUntil: new Date(NOW.getTime() + 3 * 60 * 1000),
     errorCode: null,
     uploadId: 'create-id',
     storageKey:
       'videos/11111111-1111-4111-8111-111111111111/original/22222222-2222-4222-8222-222222222222',
     bucket: 'pacificvido-dev-videos',
-    createdAt: new Date('2026-12-14T11:00:00.000Z'),
+    createdAt: new Date(NOW.getTime() - 60 * 60 * 1000),
     resolvedAt: null,
     ...overrides,
   };
@@ -61,7 +63,7 @@ describe('UploadReconciliationService', () => {
       storage as never,
     );
     await expect(
-      reconciliation.recoverInitializing(current.sessionId, new Date('2026-12-14T12:00:00.000Z')),
+      reconciliation.recoverInitializing(current.sessionId, NOW),
     ).resolves.toBe('open');
     expect(markOpen).toHaveBeenCalledWith(current.sessionId, 'list-form-id');
 
@@ -73,7 +75,7 @@ describe('UploadReconciliationService', () => {
     });
     markOpen.mockClear();
     await expect(
-      reconciliation.recoverInitializing(current.sessionId, new Date('2026-12-14T12:00:00.000Z')),
+      reconciliation.recoverInitializing(current.sessionId, NOW),
     ).resolves.toBe('ambiguous');
     expect(markOpen).not.toHaveBeenCalled();
     expect(failInitializing).not.toHaveBeenCalled();
@@ -85,7 +87,7 @@ describe('UploadReconciliationService', () => {
       operationId: null,
       leaseUntil: null,
       fence: 0,
-      createdAt: new Date('2026-12-14T09:00:00.000Z'),
+      createdAt: new Date(NOW.getTime() - 3 * 60 * 60 * 1000),
     });
     const failInitializing = vi.fn().mockResolvedValue(true);
     const storage = {
@@ -101,7 +103,7 @@ describe('UploadReconciliationService', () => {
       } as never,
       storage as never,
     );
-    const now = new Date('2026-12-14T12:00:00.000Z');
+    const now = NOW;
     await expect(reconciliation.recoverInitializing(current.sessionId, now)).resolves.toBe(
       'absent',
     );
@@ -138,7 +140,7 @@ describe('UploadReconciliationService', () => {
       storage as never,
     );
     await expect(
-      reconciliation.finishComplete(current, 1, current.operationId ?? '', undefined, new Date()),
+      reconciliation.finishComplete(current, 1, current.operationId ?? '',         undefined, NOW),
     ).resolves.toEqual({ type: 'unresolved' });
     expect(storage.completeMultipartUpload).toHaveBeenCalledTimes(1);
     expect(finalizeCompleted).not.toHaveBeenCalled();
@@ -166,7 +168,7 @@ describe('UploadReconciliationService', () => {
       storage as never,
     );
     await expect(
-      reconciliation.finishComplete(current, 4, 'op', undefined, new Date()),
+      reconciliation.finishComplete(current, 4, 'op', undefined, NOW),
     ).resolves.toEqual({ type: 'done' });
     expect(storage.completeMultipartUpload).not.toHaveBeenCalled();
     expect(finalizeCompleted).toHaveBeenCalledWith(
@@ -194,7 +196,7 @@ describe('UploadReconciliationService', () => {
         1,
         current.operationId ?? '',
         undefined,
-        new Date(),
+        NOW,
       ),
     ).resolves.toEqual({ type: 'incomplete' });
     expect(storage.completeMultipartUpload).not.toHaveBeenCalled();
@@ -224,7 +226,7 @@ describe('UploadReconciliationService', () => {
       storage as never,
     );
     await expect(
-      reconciliation.finishAbort(current, 2, 'op', new Date()),
+      reconciliation.finishAbort(current, 2, 'op', NOW),
     ).resolves.toEqual({ type: 'done' });
     expect(storage.abortMultipartUpload).not.toHaveBeenCalled();
     expect(storage.deleteObject).not.toHaveBeenCalled();
@@ -255,7 +257,7 @@ describe('UploadReconciliationService', () => {
       storage as never,
     );
     await expect(
-      reconciliation.finishComplete(current, 1, 'op', undefined, new Date()),
+      reconciliation.finishComplete(current, 1, 'op', undefined, NOW),
     ).resolves.toEqual({ type: 'unresolved' });
     expect(finalizeCompleted).not.toHaveBeenCalled();
     expect(storage.completeMultipartUpload).not.toHaveBeenCalled();
@@ -295,7 +297,7 @@ describe('UploadReconciliationService', () => {
       storage as never,
     );
     await expect(
-      reconciliation.finishComplete(current, 1, 'op', undefined, new Date()),
+      reconciliation.finishComplete(current, 1, 'op', undefined, NOW),
     ).resolves.toEqual({ type: 'unresolved' });
     expect(finalizeCompleted).not.toHaveBeenCalled();
     expect(storage.deleteObject).not.toHaveBeenCalled();
@@ -324,7 +326,7 @@ describe('UploadReconciliationService', () => {
       storage as never,
     );
     await expect(
-      reconciliation.finishAbort(current, 2, 'op', new Date()),
+      reconciliation.finishAbort(current, 2, 'op', NOW),
     ).resolves.toEqual({ type: 'unresolved' });
     expect(finalizeObjectRemains).not.toHaveBeenCalled();
     expect(finalizeAborted).not.toHaveBeenCalled();

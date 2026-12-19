@@ -1,4 +1,8 @@
 import { Injectable } from '@nestjs/common';
+import {
+  canarySqlFlags,
+  type ProcessingCanaryScope,
+} from './processing-canary.js';
 import { Prisma, type PrismaClient } from '../../../generated/prisma/client.js';
 import { isErrorCode } from '../../videos/domain/limits.js';
 import { lockUserRow } from '../../../database/locks/user-lock.js';
@@ -173,7 +177,11 @@ export async function recoverExpiredJob(
   db: PrismaClient,
   jobId: string,
   videoId: string,
+  scope: ProcessingCanaryScope | null = null,
 ): Promise<RecoveryResult> {
+  if (scope !== null && !(await jobMatchesCanary(db, jobId, videoId, scope))) {
+    return 'skipped';
+  }
   const ownerId = await lookupOwner(db, videoId);
   if (ownerId === null) {
     return 'skipped';
@@ -208,6 +216,27 @@ export async function recoverExpiredJob(
     await failVideoIfAllowed(tx, videoId, row.videoStatus);
     return 'changed';
   }, QUEUE_TRANSACTION);
+}
+
+async function jobMatchesCanary(
+  db: PrismaClient,
+  jobId: string,
+  videoId: string,
+  scope: ProcessingCanaryScope,
+): Promise<boolean> {
+  const flags = canarySqlFlags(scope);
+  const rows = await db.$queryRaw<Array<{ id: string }>>`
+    SELECT job.id
+    FROM video_processing_jobs AS job
+    INNER JOIN videos AS video ON video.id = job.video_id
+    WHERE job.id = CAST(${jobId} AS uuid)
+      AND job.video_id = CAST(${videoId} AS uuid)
+      AND video.owner_id = CAST(${flags.userId} AS uuid)
+      AND (CAST(${flags.hasVideo} AS integer) = 0 OR job.video_id = CAST(${flags.videoId} AS uuid))
+      AND (CAST(${flags.hasJob} AS integer) = 0 OR job.id = CAST(${flags.jobId} AS uuid))
+      AND (CAST(${flags.hasVideo} AS integer) = 1 OR CAST(${flags.hasJob} AS integer) = 1)
+  `;
+  return rows.length === 1;
 }
 
 async function lookupOwner(

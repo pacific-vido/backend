@@ -324,6 +324,8 @@ Process-local limiter для этих маршрутов повторяет уж
 
 Тесты очистки и checklist multipart используют только `pacificvido-dev-videos`. Production bucket в тестах запрещён.
 
+В production заполненные R2 credentials сами не открывают загрузку. `VIDEO_UPLOADS` по умолчанию `off`. `canary` пускает только серверный UUID из `VIDEO_UPLOAD_CANARY_USER_ID`. `enabled` дополнительно требует `VIDEO_UPLOADS_CONFIRM=pacificvido-video-uploads` и в первом прогоне не включается. Создание, выдача частей, complete и чтение сессии закрыты для остальных. Abort собственной сессии остаётся. Production sweeper не стартует от одного факта настройки R2: нужны `UPLOAD_SWEEPER=on` и `UPLOAD_SWEEPER_CONFIRM=pacificvido-upload-sweeper`, и в canary он видит только сессии этого пользователя. Порядок включения — в [production-video-rollout.md](production-video-rollout.md).
+
 ## StorageModule
 
 Каталог `src/modules/storage`. Модуль не зависит от Prisma, пользователей, комнат, auth, видео и HTTP. Контроллера нет. Credentials наружу не экспортируются.

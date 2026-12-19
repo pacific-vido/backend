@@ -329,3 +329,13 @@ The orphan sweeper walks pages of 20 after the last id, stops at 50 pages, and w
 `node dist/ffmpeg-runtime-verify.js` and `node dist/worker-shutdown-check.js` are the Railway console checks. They are not in the running 008.5 image. The SIGTERM script refuses the main worker port and signals only a process it spawned. Neither script was executed on Railway in this task. FFmpeg was not upgraded.
 
 The schema, migrations, frontend, production PostgreSQL, production R2 and the Railway service configuration were not changed. No commit was created. The first application video on Railway is not ready. Details are in [railway-video-worker-deployment.md](railway-video-worker-deployment.md) and [video-worker.md](video-worker.md).
+
+## Production processing is prepared and stays off
+
+PV-VIDEO-008.7, 2026-12-15. The owner decided not to keep a separate permanent staging platform. Local tests stay on local PostgreSQL and `pacificvido-dev-videos`. Remote-staging guards and the empty `AGREED_STAGING_DATABASE_TARGETS` list stay. A later production canary, if the owner runs it, uses the existing production API, production PostgreSQL, Railway service `video-worker-dev`, and private bucket `pacificvido-prod-videos`.
+
+`PRODUCTION_PROCESSING_RELEASED` remains `false` in source. The runtime gate is `WORKER_PRODUCTION_RELEASE`, default unset. A deploy does not set it. Production mode also requires `WORKER_DATABASE_MODE=production`, an explicit `WORKER_DATABASE_URL` with no `DATABASE_URL` fallback, private Railway networking, a declared host, port and database name, Railway environment `production`, a matching project id and worker service name, the queue and pipeline confirms, `WORKER_PRODUCTION_CONFIRM=pacificvido-production-processing`, bucket `pacificvido-prod-videos`, and `WORKER_PROCESSING_SCOPE=canary`. `WORKER_PROCESSING_SCOPE=all` is refused. The canary filter is in the claim and recovery SQL before attempts or fence change. Orphan deletion stays off and is refused for the production bucket.
+
+API uploads in production stay off when R2 is configured. `VIDEO_UPLOADS=canary` allows one server user UUID. Abort of the caller's own session remains. The production upload sweeper does not start unless `UPLOAD_SWEEPER` and its confirm are set, and then only for that user unless uploads are explicitly enabled for everyone.
+
+`node dist/production-video-preflight.js` is read-only and was not run against production. The private hostname, port, and database name are still unconfirmed. No production connection, R2 call, migration, Railway edit, commit, or push was made. Production processing is NOT ACTIVATED. Production end-to-end verification is NOT VERIFIED. The runbook is [production-video-rollout.md](production-video-rollout.md).

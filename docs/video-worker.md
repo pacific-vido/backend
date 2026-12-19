@@ -12,9 +12,9 @@ Entrypoint: `src/worker.ts`, после сборки `dist/worker.js`.
 
 `WorkerModule.forQueue()` открывает отдельный `QueueDatabase`. В режиме `local` это те же проверки, что у integration tests. Режим `remote-staging` в `forQueue` отказывается стартовать: staging требует pipeline. Обычный `startWorker()` без флагов pipeline передаёт `processor: null` и jobs не захватывает. Выключенная очередь не открывает соединение, даже если в окружении лежит удалённый URL.
 
-`WorkerModule.forPipeline()` подключает `VideoProcessor` только после разрешённой очереди, `WORKER_PIPELINE=on`, `WORKER_PIPELINE_CONFIRM=pacificvido-pipeline` и bucket `pacificvido-dev-videos`. Локальный режим дополнительно требует `NODE_ENV`, отличный от `production`. Удалённый staging требует свой режим и свои подтверждения и может работать при `NODE_ENV=production` образа. Модуль не импортирует `AppModule`.
+`WorkerModule.forPipeline()` подключает `VideoProcessor` только после разрешённой очереди, `WORKER_PIPELINE=on`, `WORKER_PIPELINE_CONFIRM=pacificvido-pipeline` и bucket этого режима. Local и staging используют `pacificvido-dev-videos`. Production canary использует `pacificvido-prod-videos` и дополнительно требует release token. Локальный режим требует `NODE_ENV`, отличный от `production`. Удалённый staging требует свой режим и свои подтверждения и может работать при `NODE_ENV=production` образа. Модуль не импортирует `AppModule`.
 
-`PROCESSING_QUEUE_ENABLED` равен `false`. Без включённого pipeline mode `processingReady` остаётся `false`. С включённым mode он становится `true` только вместе с инфраструктурой, `SELECT 1` и storage на `pacificvido-dev-videos`. Это не готовность production.
+`PROCESSING_QUEUE_ENABLED` равен `false`. Без включённого pipeline mode `processingReady` остаётся `false`. С включённым mode он становится `true` только вместе с инфраструктурой, `SELECT 1` и `HeadBucket` на bucket этого режима. Выключенный production не сообщает готовность обрабатывать jobs.
 
 Ограничение протоколов FFmpeg и проверка пути не заменяют изоляцию недоверенного медиафайла на уровне контейнера.
 
@@ -75,7 +75,7 @@ node dist/worker.js
 | `VIDEO_ENCODE_TIMEOUT_SECONDS` | 7200 |
 | `WORKER_PROCESSING_QUEUE` | `off`. Значение `on` включает только проверку подключения |
 | `WORKER_QUEUE_CONFIRM` | пусто. Для очереди нужно `pacificvido-queue` |
-| `WORKER_DATABASE_MODE` | пусто или `local`. `remote-staging` — отдельный режим. `production` всегда отказ |
+| `WORKER_DATABASE_MODE` | пусто или `local`. `remote-staging` и `production` — отдельные режимы. Production без release token не стартует |
 | `WORKER_DATABASE_URL` | пусто. Это не `DATABASE_URL` приложения |
 | `WORKER_STAGING_CONFIRM` | пусто. Для staging нужно `pacificvido-remote-staging` |
 | `WORKER_STAGING_ISOLATION_CONFIRM` | пусто. Для staging нужно `pacificvido-staging-isolated` |
@@ -84,18 +84,18 @@ node dist/worker.js
 | `WORKER_STAGING_DATABASE_NAME` | пусто. Обязателен в staging и должен совпасть с URL |
 | `WORKER_PIPELINE` | `off`. Значение `on` разрешает реальный processor только вместе со следующим флагом |
 | `WORKER_PIPELINE_CONFIRM` | пусто. Для pipeline нужно `pacificvido-pipeline` |
-| `R2_BUCKET` | для pipeline только `pacificvido-dev-videos`. Production bucket отвергается |
+| `R2_BUCKET` | local и staging: только `pacificvido-dev-videos`. Production: только `pacificvido-prod-videos` |
 | `FFMPEG_THREADS` | 2, целое от 1 до 8. Не Accepted |
 | `WORKER_ORPHAN_SWEEP` | `off`. `on` только вместе со следующим флагом и development pipeline |
 | `WORKER_ORPHAN_SWEEP_CONFIRM` | пусто. Для удаления нужно `pacificvido-orphan-sweep` |
 | `WORKER_ORPHAN_GRACE_SECONDS` | 7200, целое от 60 до 86 400 |
-| `WORKER_PRODUCTION_PROCESSING` | `off`. Значение `on` сейчас всегда отказ |
+| `WORKER_PRODUCTION_PROCESSING` | `off`. Значение `on` само по себе отказ. Нужен release token и canary из [production-video-rollout.md](production-video-rollout.md) |
 
 Lease, heartbeat, backoff и интервал опроса исполняются очередью и остаются preliminary. В Accepted они не переведены.
 
 Очередь выключена, пока нет `WORKER_PROCESSING_QUEUE=on` и `WORKER_QUEUE_CONFIRM=pacificvido-queue`. Выключенная очередь не читает режим и не подключается. Включённая локальная очередь дополнительно требует явный `WORKER_DATABASE_URL`: хост `localhost`, `127.0.0.1` или `::1`, имя содержит `test` и не содержит `prod`, URL отличается от `DATABASE_URL`. Файл `src/database/local-database-guard.ts` этим этапом не менялся. Удалённый хост в локальном режиме отвергается, даже если в имени есть `test` или `dev`.
 
-Удалённый staging — отдельный режим. Нужны сразу: `WORKER_DATABASE_MODE=remote-staging`, `WORKER_STAGING_CONFIRM=pacificvido-remote-staging`, `WORKER_STAGING_ISOLATION_CONFIRM=pacificvido-staging-isolated`, очередь и pipeline с их подтверждениями, bucket `pacificvido-dev-videos`, пять переменных R2 и `WORKER_PRODUCTION_PROCESSING`, отличный от `on`. Хост URL должен заканчиваться на `.railway.internal`, порт — `5432`. Публичный proxy (`rlwy.net`, `railway.app`) и локальный хост отвергаются. Имя и хост не должны содержать `prod`. Объявленные `WORKER_STAGING_DATABASE_HOST`, `WORKER_STAGING_DATABASE_PORT` и `WORKER_STAGING_DATABASE_NAME` должны совпасть с URL. Цель должна быть в `AGREED_STAGING_DATABASE_TARGETS`. Этот список пуст: ни одна удалённая база сейчас не согласована. Слово `test` или `dev` в имени базы согласием не является. Совпадение с `DATABASE_URL`, если эта переменная задана, отвергается. `WORKER_DATABASE_MODE=production` отвергается.
+Удалённый staging — отдельный режим. Нужны сразу: `WORKER_DATABASE_MODE=remote-staging`, `WORKER_STAGING_CONFIRM=pacificvido-remote-staging`, `WORKER_STAGING_ISOLATION_CONFIRM=pacificvido-staging-isolated`, очередь и pipeline с их подтверждениями, bucket `pacificvido-dev-videos`, пять переменных R2 и `WORKER_PRODUCTION_PROCESSING`, отличный от `on`. Хост URL должен заканчиваться на `.railway.internal`, порт — `5432`. Публичный proxy (`rlwy.net`, `railway.app`) и локальный хост отвергаются. Имя и хост не должны содержать `prod`. Объявленные `WORKER_STAGING_DATABASE_HOST`, `WORKER_STAGING_DATABASE_PORT` и `WORKER_STAGING_DATABASE_NAME` должны совпасть с URL. Цель должна быть в `AGREED_STAGING_DATABASE_TARGETS`. Этот список пуст: ни одна удалённая база сейчас не согласована. Слово `test` или `dev` в имени базы согласием не является. Совпадение с `DATABASE_URL`, если эта переменная задана, отвергается. `WORKER_DATABASE_MODE=production` — отдельный режим и описан в [production-video-rollout.md](production-video-rollout.md). Без `WORKER_PRODUCTION_RELEASE=pacificvido-production-released` он отказывается до подключения.
 
 Локальный pipeline дополнительно отвергает `NODE_ENV=production`. Staging при полном наборе флагов и bucket `pacificvido-dev-videos` может стартовать с `NODE_ENV=production` образа. Неполный staging при `NODE_ENV=production` и включённом pipeline отказывается стартовать. Без флагов очереди и pipeline worker jobs не захватывает. Worker по-прежнему не читает `backend/.env`.
 
@@ -105,7 +105,7 @@ Lease, heartbeat, backoff и интервал опроса исполняютс�
 
 `GET /live` отвечает 200 и `{ "live": true }`, пока процесс слушает.
 
-`GET /ready` различает `infrastructureReady` и `processingReady`. Без pipeline mode `processingReady` равен `false`, и HTTP-статус 503, даже если FFmpeg, каталог и место на диске в порядке. Если процесс открыл `QueueDatabase`, проверка добавляет `SELECT 1`. При включённом pipeline `processingReady` равен `true` только когда инфраструктура, PostgreSQL, `HeadBucket` и bucket `pacificvido-dev-videos` вместе готовы. Тело ответа по-прежнему только два флага: путей, SQL, URL, ключей и сведений о видео в нём нет. `/api/health` у worker нет и у API не менялся.
+`GET /ready` различает `infrastructureReady` и `processingReady`. Без pipeline mode `processingReady` равен `false`, и HTTP-статус 503, даже если FFmpeg, каталог и место на диске в порядке. Если процесс открыл `QueueDatabase`, проверка добавляет `SELECT 1`. При включённом pipeline `processingReady` равен `true` только когда инфраструктура, PostgreSQL, `HeadBucket` и bucket этого режима вместе готовы. Тело ответа по-прежнему только два флага: путей, SQL, URL, ключей и сведений о видео в нём нет. `/api/health` у worker нет и у API не менялся.
 
 Инфраструктурная готовность: оба бинарника запускаются, нужные encoders на месте, временный каталог создаётся и в нём не меньше 512 MiB. Это не порог диска для часового ролика. Доступность PostgreSQL не делает процесс готовым к обработке видео.
 
@@ -345,9 +345,9 @@ Job становится `CANCELLED`, `finished_at` задаётся, lease и `
 
 Отмена job по-прежнему не меняет `processing_status`. Предложение для отдельного согласования, этим этапом не включено: soft delete оставляет текущий статус, `USER_DISABLED` и `PLAYBACK_BLOCKED` переводят видео в `FAILED`, потеря lease при оставшихся попытках оставляет `PROCESSING`. Пока политика не согласована, зритель может видеть `PROCESSING` без активной job. `ABORT_OBJECT_REMAINS` и Retry Processing API не менялись.
 
-Production pipeline включается не снятием development guards. `PRODUCTION_PROCESSING_RELEASED` равен `false`. Даже полный набор будущих сигналов (`WORKER_PRODUCTION_PROCESSING=on`, production bucket, production `NODE_ENV`, очередь, processor, `WORKER_DATABASE_URL`, подтверждение инфраструктуры) сейчас завершает старт ошибкой. Инфраструктурный процесс с `NODE_ENV=production` и выключенным pipeline по-прежнему может слушать `/live`.
+Production pipeline не включается снятием development guards и не включается одним `NODE_ENV=production`. `PRODUCTION_PROCESSING_RELEASED` в исходниках остаётся `false`. Рабочий gate — `WORKER_PRODUCTION_RELEASE`, и обычный deploy его не задаёт. Полный набор флагов без этого token по-прежнему завершает старт до подключения к PostgreSQL. Инфраструктурный процесс с `NODE_ENV=production` и выключенным pipeline может слушать `/live`. Canary, preflight и аварийная остановка — в [production-video-rollout.md](production-video-rollout.md). Первая production-обработка не выполнялась.
 
-`GET /live` — liveness, HTTP 200. `GET /ready` по-прежнему 503, пока `processingReady` ложен, то есть в инфраструктурном режиме всегда. Первый deployment healthcheck должен смотреть на `/live`, не на `/ready`. После включения локального или staging pipeline `/ready` становится 200 только вместе с FFmpeg, каталогом, свободным местом, `SELECT 1` и `HeadBucket` на `pacificvido-dev-videos`. Тело ответа по-прежнему только два флага. `/api/health` API не менялся.
+`GET /live` — liveness, HTTP 200. `GET /ready` по-прежнему 503, пока `processingReady` ложен, то есть в инфраструктурном режиме всегда. Первый deployment healthcheck должен смотреть на `/live`, не на `/ready`. После включения локального или staging pipeline `/ready` становится 200 только вместе с FFmpeg, каталогом, свободным местом, `SELECT 1` и `HeadBucket` на bucket этого режима: `pacificvido-dev-videos` либо, для разрешённого production canary, `pacificvido-prod-videos`. Выключенная обработка не сообщает `processingReady`. Тело ответа по-прежнему только два флага. `/api/health` API не менялся.
 
 Пошаговый запуск — в [railway-video-worker-deployment.md](railway-video-worker-deployment.md). `railway.json` API не менялся.
 

@@ -8,7 +8,7 @@ import {
   type UploadSessionDraft,
 } from './upload-session.js';
 
-const createdAt = new Date('2026-12-10T12:00:00.000Z');
+const createdAt = new Date('2026-06-01T12:00:00.000Z');
 const hex = 'ab'.repeat(32);
 
 function draft(overrides: Partial<UploadSessionDraft> = {}): UploadSessionDraft {
@@ -22,7 +22,7 @@ function draft(overrides: Partial<UploadSessionDraft> = {}): UploadSessionDraft 
     partCount: 1,
     mimeType: 'video/mp4',
     fileFingerprint: hex,
-    expiresAt: new Date('2026-12-11T12:00:00.000Z'),
+    expiresAt: new Date(createdAt.getTime() + 24 * 60 * 60 * 1000),
     fence: 0,
     operationId: null,
     leaseUntil: null,
@@ -162,7 +162,7 @@ describe('upload session checks', () => {
           status: 'COMPLETING',
           uploadId: 'create-response-id',
           operationId: '22222222-2222-4222-8222-222222222222',
-          leaseUntil: new Date('2026-12-10T12:05:00.000Z'),
+          leaseUntil: new Date(createdAt.getTime() + 5 * 60 * 1000),
         }),
       ),
     ).toEqual([]);
@@ -179,7 +179,7 @@ describe('upload session checks', () => {
       uploadSessionViolations(
         draft({
           status: 'FAILED',
-          resolvedAt: new Date('2026-12-10T12:10:00.000Z'),
+          resolvedAt: new Date(createdAt.getTime() + 10 * 60 * 1000),
           errorCode: 'CREATE_REJECTED',
         }),
       ),
@@ -191,7 +191,7 @@ describe('upload session checks', () => {
       uploadSessionViolations(
         draft({
           status: 'FAILED',
-          resolvedAt: new Date('2026-12-10T12:10:00.000Z'),
+          resolvedAt: new Date(createdAt.getTime() + 10 * 60 * 1000),
           errorCode: 'lowercase',
         }),
       ),

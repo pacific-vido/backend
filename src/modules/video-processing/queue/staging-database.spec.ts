@@ -187,7 +187,7 @@ describe('remote staging database guard', () => {
     expect(refused).not.toContain('stage-secret');
     expect(() =>
       resolveQueueStartup(stagingEnv({ WORKER_DATABASE_MODE: 'production' }), AGREED),
-    ).toThrow(/production database mode is not available/);
+    ).toThrow(/not activated/);
   });
 
   it('refuses a bucket that does not match the mode', () => {

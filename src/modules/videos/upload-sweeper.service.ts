@@ -9,6 +9,7 @@ import {
 } from '../../generated/prisma/client.js';
 import { PrismaService } from '../../database/prisma.service.js';
 import { StorageService } from '../storage/storage.service.js';
+import { uploadSweeperScope } from './upload-access.js';
 import { UploadLifecycleService } from './upload-lifecycle.service.js';
 import { UploadReconciliationService } from './upload-reconciliation.service.js';
 import type { UploadSnapshot } from './upload-snapshot.js';
@@ -28,12 +29,16 @@ interface SweepItem {
 
 /**
  * One sweeper cycle per process. It does not start in tests, when storage is
- * off, or when UPLOAD_SWEEPER=off. Database locks are not held across R2 calls.
+ * off, or when UPLOAD_SWEEPER=off. Production also stays idle until
+ * UPLOAD_SWEEPER=on and UPLOAD_SWEEPER_CONFIRM are set, and then only the
+ * canary owner's sessions are collected unless uploads are explicitly enabled
+ * for everyone. Database locks are not held across R2 calls.
  */
 @Injectable()
 export class UploadSweeperService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(UploadSweeperService.name);
   private running = false;
+  private ownerId: string | null = null;
   private timer: ReturnType<typeof setInterval> | undefined;
 
   constructor(
@@ -47,7 +52,7 @@ export class UploadSweeperService implements OnModuleInit, OnModuleDestroy {
     if (process.env.NODE_ENV === 'test' || process.env.UPLOAD_SWEEPER === 'off') {
       return;
     }
-    if (!this.storage.isEnabled()) {
+    if (!this.storage.isEnabled() || !uploadSweeperScope(process.env).allowed) {
       return;
     }
     this.timer = setInterval(() => {
@@ -69,6 +74,11 @@ export class UploadSweeperService implements OnModuleInit, OnModuleDestroy {
     if (!this.storage.isEnabled() || this.running) {
       return 0;
     }
+    const scope = uploadSweeperScope(process.env);
+    if (!scope.allowed) {
+      return 0;
+    }
+    this.ownerId = scope.ownerId;
     this.running = true;
     try {
       const items = await this.collect(now);
@@ -86,6 +96,7 @@ export class UploadSweeperService implements OnModuleInit, OnModuleDestroy {
     const [initializing, expired, stuck] = await Promise.all([
       this.prisma.videoUploadSession.findMany({
         where: {
+          ...this.ownerFilter(),
           status: VideoUploadSessionStatus.INITIALIZING,
           updatedAt: { lt: grace },
         },
@@ -95,6 +106,7 @@ export class UploadSweeperService implements OnModuleInit, OnModuleDestroy {
       }),
       this.prisma.videoUploadSession.findMany({
         where: {
+          ...this.ownerFilter(),
           status: VideoUploadSessionStatus.OPEN,
           expiresAt: { lt: now },
         },
@@ -104,6 +116,7 @@ export class UploadSweeperService implements OnModuleInit, OnModuleDestroy {
       }),
       this.prisma.videoUploadSession.findMany({
         where: {
+          ...this.ownerFilter(),
           status: {
             in: [
               VideoUploadSessionStatus.COMPLETING,
@@ -128,6 +141,10 @@ export class UploadSweeperService implements OnModuleInit, OnModuleDestroy {
             : ('completing' as const),
       })),
     ];
+  }
+
+  private ownerFilter(): { video: { ownerId: string } } | Record<string, never> {
+    return this.ownerId === null ? {} : { video: { ownerId: this.ownerId } };
   }
 
   private async handle(item: SweepItem, now: Date): Promise<void> {

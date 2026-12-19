@@ -2,7 +2,7 @@ import { Logger } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import type { Response } from 'express';
 import { describe, expect, it, vi } from 'vitest';
-import { DEV_VIDEO_BUCKET } from '../storage/storage.constants.js';
+import { DEV_VIDEO_BUCKET, PROD_VIDEO_BUCKET } from '../storage/storage.constants.js';
 import { FfmpegCapabilities } from './ffmpeg/ffmpeg-capabilities.js';
 import { QueueDatabase } from './queue/queue-database.js';
 import { TemporaryStorage } from './temporary-storage/temporary-storage.js';
@@ -82,6 +82,29 @@ describe('WorkerHealthService', () => {
     const databaseDown = await healthWith(false, true, storage).readiness();
     expect(databaseDown.infrastructureReady).toBe(false);
     expect(databaseDown.processingReady).toBe(false);
+
+    const productionStorage = {
+      isEnabled: () => true,
+      configuredBucket: () => PROD_VIDEO_BUCKET,
+      pingBucket: async () => true,
+    };
+    const wrongBucket = await healthWith(true, true, productionStorage).readiness();
+    expect(wrongBucket.processingReady).toBe(false);
+    const production = new WorkerHealthService(
+      { detect: async () => readyReport } as unknown as FfmpegCapabilities,
+      {
+        assertRoot: async () => undefined,
+        assertInfrastructureDisk: async () => undefined,
+      } as unknown as TemporaryStorage,
+      { ping: async () => true } as unknown as QueueDatabase,
+      { enabled: true },
+      productionStorage as unknown as StorageService,
+      PROD_VIDEO_BUCKET,
+    );
+    const productionReady = await production.readiness();
+    expect(productionReady.processingReady).toBe(true);
+    expect(JSON.stringify(productionReady)).not.toContain('secret');
+    expect(JSON.stringify(productionReady)).not.toContain(PROD_VIDEO_BUCKET);
   });
 });
 
@@ -106,6 +129,7 @@ function healthWith(
       ...storage,
       pingBucket: async () => storageUp,
     } as unknown as StorageService,
+    DEV_VIDEO_BUCKET,
   );
 }
 
