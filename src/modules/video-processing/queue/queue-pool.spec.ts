@@ -10,5 +10,6 @@ describe('worker queue pool', () => {
     expect(config.idleTimeoutMillis).toBe(10_000);
     expect(config.connectionString).toContain('pacificvido_test');
     expect(config.options).toBe('-c timezone=UTC');
+    expect(config.onConnect).toBeTypeOf('function');
   });
 });

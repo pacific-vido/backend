@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
+import { ConfigService } from '@nestjs/config';
+import { PrismaService } from '../src/database/prisma.service.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AuthTokenType } from '../src/generated/prisma/client.js';
 import { readSessionTimezone } from '../src/database/utc-session.js';
@@ -63,6 +65,32 @@ describe.skipIf(ready === undefined)('UTC session on a non-UTC database', () => 
       );
     } finally {
       await admin.end();
+    }
+  });
+
+  it('initializes every API and worker connection while preserving URL options', async () => {
+    const configured = new URL(url);
+    configured.searchParams.set('options', '-c timezone=Europe/Moscow -c statement_timeout=15000');
+    const connectionString = configured.toString();
+    const api = new PrismaService(new ConfigService({ DATABASE_URL: connectionString }));
+    const worker = new QueueDatabase(connectionString);
+    try {
+      for (const database of [api, worker]) {
+        await database.onModuleInit();
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          const session = await database.$queryRaw<Array<{ timezone: string; timeout: string }>>`
+            SELECT current_setting('timezone') AS timezone,
+                   current_setting('statement_timeout') AS timeout
+          `;
+          expect(session).toEqual([{ timezone: 'UTC', timeout: '15s' }]);
+          // Disconnect creates a new physical pool on next use; no startup
+          // lifecycle callback runs on the lazy reconnect.
+          await database.$disconnect();
+        }
+      }
+    } finally {
+      await api.$disconnect();
+      await worker.$disconnect();
     }
   });
 

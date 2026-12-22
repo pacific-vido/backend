@@ -1,5 +1,22 @@
 import { randomUUID } from 'node:crypto';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import type { StorageService } from '../src/modules/storage/storage.service.js';
+import type { HeadObjectResult, PutObjectInput } from '../src/modules/storage/storage.types.js';
+import { StorageError, StorageErrorCode } from '../src/modules/storage/storage.errors.js';
+import type { MediaInspection } from '../src/modules/video-processing/ffmpeg/media-probe.js';
+import type { TemporaryStorage } from '../src/modules/video-processing/temporary-storage/temporary-storage.js';
+import { QueueDatabase } from '../src/modules/video-processing/queue/queue-database.js';
+import { VideoProcessor } from '../src/modules/video-processing/pipeline/video-processor.service.js';
+import { JobValidationService } from '../src/modules/video-processing/pipeline/job-validation.service.js';
+import { ProcessingPublicationService } from '../src/modules/video-processing/pipeline/processing-publication.service.js';
+import { AttemptCleanupService } from '../src/modules/video-processing/pipeline/attempt-cleanup.service.js';
+import type { OriginalDownloadService } from '../src/modules/video-processing/pipeline/original-download.service.js';
+import type { MediaValidationService } from '../src/modules/video-processing/pipeline/media-validation.service.js';
+import type { VideoTranscoderService } from '../src/modules/video-processing/pipeline/video-transcoder.service.js';
+import type { VideoImagesService } from '../src/modules/video-processing/pipeline/video-images.service.js';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   PrismaClient,
   VideoFileKind,
@@ -85,6 +102,50 @@ describe.skipIf(ready === undefined)('PostgreSQL processing publication', () => 
     expect(again.type).toBe('lost');
     expect(await left.videoFile.count({ where: { videoId: created.videoId } })).toBe(4);
   });
+
+  it.each(['mime', 'size', 'identity', 'etag', 'valid'] as const)(
+    'checks publication after derivative confirmation: %s',
+    async (fault) => {
+      const created = await createProcessingVideo(left);
+      const claimed = await claimOwned(left, created);
+      const database = new QueueDatabase(url);
+      const root = await mkdtemp(path.join(tmpdir(), 'pv-processor-'));
+      try {
+        const { processor, publish, posterKey, puts, heads } = await makeProcessor(
+          database, claimed, root, fault,
+        );
+        const result = await processor.process(claimed, new AbortController().signal);
+        expect(puts).toHaveBeenCalledTimes(3);
+        expect(heads.filter((key) => key === posterKey)).toHaveLength(2);
+        const video = await left.video.findUniqueOrThrow({ where: { id: created.videoId } });
+        const job = await left.videoProcessingJob.findUniqueOrThrow({ where: { id: claimed.id } });
+        const derivatives = await left.videoFile.findMany({
+          where: { videoId: created.videoId, kind: { not: VideoFileKind.ORIGINAL } },
+        });
+        if (fault === 'valid') {
+          expect(result).toEqual({ kind: 'PUBLISHED' });
+          expect(publish).toHaveBeenCalledTimes(1);
+          expect(video.processingStatus).toBe(VideoProcessingStatus.READY);
+          expect(job.status).toBe(VideoProcessingJobStatus.SUCCEEDED);
+          expect(derivatives.map((file) => file.kind).sort()).toEqual([
+            VideoFileKind.POSTER, VideoFileKind.RENDITION, VideoFileKind.THUMBNAIL,
+          ]);
+        } else {
+          expect(result).toEqual({ kind: 'UNCERTAIN' });
+          expect(publish).not.toHaveBeenCalled();
+          expect(video.processingStatus).toBe(VideoProcessingStatus.PROCESSING);
+          expect(job.status).toBe(VideoProcessingJobStatus.RUNNING);
+          expect(derivatives).toHaveLength(0);
+        }
+        expect(await left.videoFile.count({
+          where: { id: created.fileId, kind: VideoFileKind.ORIGINAL },
+        })).toBe(1);
+      } finally {
+        await database.$disconnect();
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('rolls back derivative rows when the transaction fails before commit', async () => {
     const created = await createProcessingVideo(left);
@@ -360,4 +421,98 @@ async function cleanup(db: PrismaClient): Promise<void> {
   await db.videoFile.deleteMany({ where: { video: { ownerId: { in: ids } } } });
   await db.video.deleteMany({ where: { ownerId: { in: ids } } });
   await db.user.deleteMany({ where: { id: { in: ids } } });
+}
+
+// Keep the actual job guard, upload confirmation, and atomic DB publication.
+// Only external I/O and media generation are synthetic.
+async function makeProcessor(
+  database: QueueDatabase,
+  job: ClaimedProcessingJob,
+  root: string,
+  fault: 'mime' | 'size' | 'identity' | 'etag' | 'valid',
+) {
+  const directory = path.join(root, job.id, 'attempt');
+  await mkdir(directory, { recursive: true });
+  const paths = {
+    directory,
+    input: path.join(directory, 'original.input'),
+    rendition: path.join(directory, 'rendition.mp4'),
+    thumbnail: path.join(directory, 'thumbnail.webp'),
+    poster: path.join(directory, 'poster.webp'),
+  };
+  const media: MediaInspection = {
+    byteSize: 4096, durationSeconds: 1, formatName: 'mp4', videoCodec: 'h264',
+    videoStreamIndex: 0, codedWidth: 320, codedHeight: 180,
+    displayWidth: 320, displayHeight: 180, rotationDegrees: 0, frameRate: 30,
+    pixelFormat: 'yuv420p', hasAudio: false, audioCodec: null,
+    audioStreamIndex: null, videoStreams: 1, audioStreams: 0, otherStreams: 0,
+  };
+  const posterKey = posterStorageKey(job.videoId, job.id, job.attempts);
+  const objects = new Map<string, HeadObjectResult>();
+  const heads: string[] = [];
+  const puts = vi.fn(async (input: PutObjectInput) => {
+    if (!Buffer.isBuffer(input.body)) {
+      // Drain the actual stream before the synthetic upload completes.
+      for await (const _chunk of input.body) { /* discard fixture bytes */ }
+    }
+    const poster = input.storageKey === posterKey;
+    objects.set(input.storageKey, {
+      exists: true,
+      byteSize: input.contentLength + (poster && fault === 'size' ? 1 : 0),
+      mimeType: poster && fault === 'mime' ? 'text/plain' : input.mimeType,
+      etag: poster && fault === 'etag' ? '"different"' : '"synthetic"',
+      lastModified: null,
+      sessionId: null,
+      derivative: poster && fault === 'identity' ? null : input.derivative ?? null,
+    });
+    if (poster && fault !== 'etag') {
+      throw new StorageError(StorageErrorCode.OPERATION_UNCERTAIN, 'putObject');
+    }
+    return { etag: '"synthetic"' };
+  });
+  const storage = {
+    putObject: puts,
+    headObject: async ({ storageKey }: { storageKey: string }): Promise<HeadObjectResult> => {
+      heads.push(storageKey);
+      return objects.get(storageKey) ?? { exists: false };
+    },
+  } as unknown as StorageService;
+  const publication = new ProcessingPublicationService(database);
+  const publish = vi.spyOn(publication, 'publish');
+  const processor = new VideoProcessor(
+    new JobValidationService(database, DEV_VIDEO_BUCKET),
+    {
+      download: async () => {
+        await writeFile(paths.input, Buffer.alloc(4096));
+        return { bytes: 4096, downloadMs: 0 };
+      },
+    } as unknown as OriginalDownloadService,
+    {
+      inspectInput: async () => ({ media, probeMs: 0 }),
+      inspectRendition: async () => undefined,
+      inspectImage: async () => undefined,
+    } as unknown as MediaValidationService,
+    {
+      transcode: async () => {
+        await writeFile(paths.rendition, Buffer.alloc(128));
+        return 0;
+      },
+    } as unknown as VideoTranscoderService,
+    {
+      create: async () => {
+        await writeFile(paths.thumbnail, Buffer.alloc(128));
+        await writeFile(paths.poster, Buffer.alloc(128));
+        return 0;
+      },
+    } as unknown as VideoImagesService,
+    publication,
+    new AttemptCleanupService(storage, database),
+    storage,
+    {
+      createAttempt: async () => paths,
+      assertFreeBytes: async () => undefined,
+      cleanupAttempt: async () => rm(directory, { recursive: true, force: true }),
+    } as unknown as TemporaryStorage,
+  );
+  return { processor, publish, posterKey, puts, heads };
 }

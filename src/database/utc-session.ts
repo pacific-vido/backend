@@ -1,4 +1,4 @@
-import type { PoolConfig } from 'pg';
+import type { ClientBase, PoolConfig } from 'pg';
 
 /**
  * Applied to every API and worker PostgreSQL connection. The value is a
@@ -6,15 +6,23 @@ import type { PoolConfig } from 'pg';
  */
 export const UTC_SESSION_OPTIONS = '-c timezone=UTC';
 
-export function utcPoolConfig(
+export function utcPoolConfig<T extends Omit<PoolConfig, 'connectionString' | 'options' | 'onConnect'>>(
   connectionString: string,
-  extra: Omit<PoolConfig, 'connectionString' | 'options'> = {},
-): PoolConfig {
+  extra: T,
+) {
+  // pg applies URL startup options after PoolConfig. Keep the URL intact and
+  // enforce UTC on the physical session before pg-pool makes it available.
+  // The pinned pg-pool awaits this hook and discards a client on rejection.
   return {
     ...extra,
     connectionString,
     options: UTC_SESSION_OPTIONS,
+    onConnect: initializeUtcSession,
   };
+}
+
+async function initializeUtcSession(client: Pick<ClientBase, 'query'>): Promise<void> {
+  await client.query("SET TIME ZONE 'UTC'");
 }
 
 export function isUtcTimezone(value: string): boolean {
