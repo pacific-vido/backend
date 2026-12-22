@@ -2,7 +2,7 @@
 
 NestJS 12 API for the Pacificvido private video host. This repository is the production foundation: configuration, Prisma ORM 7, PostgreSQL through the driver adapter, health checks, email/password registration, sessions, profile updates, global roles, private rooms, room members, and email invitations.
 
-The backend implements direct browser-to-R2 multipart uploads and the upload session API. A separate worker pipeline uses FFmpeg to process videos and has been tested locally. Production uploads and processing are disabled by default; the controlled production canary is prepared, but end-to-end production processing is not verified. The playback API is not implemented.
+The backend implements direct browser-to-R2 multipart uploads and the upload session API. A separate worker pipeline uses FFmpeg to process videos and has been tested locally. Production uploads and processing are disabled by default; controlled canary and explicitly confirmed general queue scopes are prepared, but general production activation and end-to-end verification are separate owner-approved release gates. The playback API is not implemented.
 
 See [Videos API](docs/videos-api.md), [Video Worker](docs/video-worker.md), and [Production video rollout](docs/production-video-rollout.md) for the current implementation, verification status, and rollout constraints.
 

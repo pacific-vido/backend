@@ -1,5 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { flagValue, numberValue, type ClaimedProcessingJob } from '../queue/processing-queue.types.js';
+import { PROD_VIDEO_BUCKET } from '../../storage/storage.constants.js';
+import { PROCESSING_SCOPE, assertProcessingScope, jobMatchesScope, type ProcessingScope } from '../queue/processing-canary.js';
 import { QueueDatabase } from '../queue/queue-database.js';
 import { PIPELINE_BUCKET } from './pipeline.config.js';
 import { guardLoadedJob, type JobGuard, type LoadedJobRow } from './processing-pipeline.policy.js';
@@ -9,9 +11,12 @@ export class JobValidationService {
   constructor(
     private readonly database: QueueDatabase,
     @Inject(PIPELINE_BUCKET) private readonly bucket: string,
+    @Inject(PROCESSING_SCOPE) private readonly scope: ProcessingScope,
   ) {}
 
   async guard(job: ClaimedProcessingJob): Promise<JobGuard> {
+    assertProcessingScope(this.scope, this.bucket === PROD_VIDEO_BUCKET);
+    if (!(await jobMatchesScope(this.database, job.id, job.videoId, this.scope))) return { type: 'lost' };
     const rows = await this.database.$queryRaw<RawJobRow[]>`
       SELECT
         job.status::text AS "jobStatus",

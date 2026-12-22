@@ -52,9 +52,18 @@ describe('processing claim SQL', () => {
     expect(captured.calls[0]?.values).toEqual(['worker-a', 60]);
   });
 
+  it('uses the existing atomic queue scheduling for explicitly authorized all scope', async () => {
+    const captured = capture([]);
+    await expect(claimNextJob(captured.db, 'worker-a', 60, { mode: 'all' })).resolves.toBeNull();
+    expect(captured.calls).toHaveLength(1);
+    expect(captured.calls[0]?.sql).toContain('FOR UPDATE SKIP LOCKED');
+    expect(captured.calls[0]?.sql).not.toContain('owner_id');
+  });
+
   it('filters a canary job before the update that changes attempts and fence', async () => {
     const captured = capture([]);
     const scope: ProcessingCanaryScope = {
+      mode: 'canary',
       userId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
       videoId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
       jobId: null,

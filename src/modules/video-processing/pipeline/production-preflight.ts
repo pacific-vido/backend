@@ -14,6 +14,9 @@ export interface PreflightPostgresFacts {
   runningJobs: number;
   pendingJobs: number;
   pendingOutsideCanary: number | null;
+  pendingDue: number;
+  pendingFuture: number;
+  pendingUnexpected: number;
   activeUploadsOutsideCanary: number | null;
 }
 
@@ -24,10 +27,12 @@ export interface PreflightFacts {
   r2Complete: boolean;
   r2Head: 'skipped' | 'ok' | 'denied';
   release: 'closed' | 'open';
-  queue: 'off' | 'on';
-  pipeline: 'off' | 'on';
-  orphan: 'off' | 'on';
-  canary: 'empty' | 'ready' | 'refused';
+  queue: 'off' | 'on' | 'invalid';
+  pipeline: 'off' | 'on' | 'invalid';
+  orphan: 'off' | 'on' | 'invalid';
+  scope: 'unset' | 'canary' | 'all' | 'invalid';
+  authorized: boolean;
+  processingRequested: boolean;
   uploads: 'off' | 'canary' | 'enabled' | 'open';
   ffmpeg: boolean;
   ffprobe: boolean;
@@ -58,7 +63,8 @@ export function assessProductionPreflight(facts: PreflightFacts): PreflightRepor
     `queue=${facts.queue}`,
     `pipeline=${facts.pipeline}`,
     `orphan-sweep=${facts.orphan}`,
-    `canary=${facts.canary}`,
+    `processing-scope=${facts.scope}`,
+    `processing-authorized=${facts.authorized}`,
     `uploads=${facts.uploads}`,
     `ffmpeg=${facts.ffmpeg}`,
     `ffprobe=${facts.ffprobe}`,
@@ -86,17 +92,21 @@ export function assessProductionPreflight(facts: PreflightFacts): PreflightRepor
   if (facts.diskBytes === null || facts.diskBytes < INFRASTRUCTURE_MIN_FREE_BYTES) {
     critical.push('disk');
   }
-  if (facts.heartbeatSeconds >= facts.leaseSeconds) {
+  if (facts.leaseSeconds < 30 || facts.leaseSeconds > 600 || facts.heartbeatSeconds < 5 || facts.heartbeatSeconds >= facts.leaseSeconds) {
     critical.push('lease');
   }
   if (facts.concurrency !== 1) {
     critical.push('concurrency');
   }
-  if (facts.orphan === 'on') {
+  if (facts.orphan !== 'off') {
     critical.push('orphan-sweep');
   }
-  if (facts.canary === 'refused' || (facts.queue === 'on' && facts.canary !== 'ready')) {
-    critical.push('canary');
+  if (facts.scope === 'invalid' || (facts.queue === 'on' && facts.scope === 'unset')) {
+    critical.push('scope');
+  }
+  if (facts.queue === 'invalid' || facts.pipeline === 'invalid') critical.push('flags');
+  if (facts.processingRequested || facts.queue === 'on' || facts.pipeline === 'on') {
+    if (!facts.authorized || facts.queue !== 'on' || facts.pipeline !== 'on') critical.push('authorization');
   }
   if (facts.queue === 'on' && facts.release !== 'open') {
     critical.push('release');
@@ -136,7 +146,12 @@ export function assessProductionPreflight(facts: PreflightFacts): PreflightRepor
     if (postgres.runningJobs > 0) {
       critical.push('running-jobs');
     }
-    if (postgres.pendingOutsideCanary === null) {
+    if (facts.scope === 'all') {
+      lines.push(`jobs-pending-due=${postgres.pendingDue}`);
+      lines.push(`jobs-pending-future=${postgres.pendingFuture}`);
+      lines.push(`jobs-pending-unexpected=${postgres.pendingUnexpected}`);
+      if (postgres.pendingUnexpected > 0 || postgres.pendingDue + postgres.pendingFuture !== postgres.pendingJobs) critical.push('pending-jobs');
+    } else if (postgres.pendingOutsideCanary === null) {
       if (postgres.pendingJobs > 0) {
         critical.push('pending-jobs');
       }

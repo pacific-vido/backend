@@ -175,8 +175,9 @@ describe.skipIf(ready === undefined)('PostgreSQL processing queue', () => {
   it('returns an expired job to the queue and leaves a live lease alone', async () => {
     const expiredVideo = await createProcessingVideo(left);
     const liveVideo = await createProcessingVideo(left);
-    const expiredId = await createJob(left, expiredVideo);
-    const liveId = await createJob(left, liveVideo);
+    // Explicit order: two default runAfter timestamps can tie at millisecond precision.
+    const expiredId = await createJob(left, expiredVideo, { runAfter: new Date(Date.now() - 2000) });
+    const liveId = await createJob(left, liveVideo, { runAfter: new Date(Date.now() - 1000) });
     const expired = await claimNextJob(left, createWorkerId(), 60);
     const live = await claimNextJob(right, createWorkerId(), 60);
     expect(expired?.id).toBe(expiredId);

@@ -1,4 +1,6 @@
 import { Inject, Injectable, Logger, Optional, type OnApplicationBootstrap } from '@nestjs/common';
+import { PROD_VIDEO_BUCKET } from '../storage/storage.constants.js';
+import { PROCESSING_SCOPE, validProcessingScope, type ProcessingScope } from './queue/processing-canary.js';
 import { StorageService } from '../storage/storage.service.js';
 import { FfmpegCapabilities } from './ffmpeg/ffmpeg-capabilities.js';
 import { PIPELINE_BUCKET, PROCESSING_PIPELINE_MODE } from './pipeline/pipeline.config.js';
@@ -37,6 +39,7 @@ export class WorkerHealthService implements OnApplicationBootstrap {
     @Optional() @Inject(PROCESSING_PIPELINE_MODE) private readonly pipelineMode?: ProcessingPipelineMode,
     @Optional() @Inject(StorageService) private readonly objects?: StorageService,
     @Optional() @Inject(PIPELINE_BUCKET) private readonly pipelineBucket?: string,
+    @Optional() @Inject(PROCESSING_SCOPE) private readonly scope?: ProcessingScope,
   ) {}
 
   liveness(): { live: true } {
@@ -50,7 +53,8 @@ export class WorkerHealthService implements OnApplicationBootstrap {
       encoders: false,
       tempDir: false,
       disk: false,
-      config: true,
+      config: this.pipelineMode?.enabled !== true ||
+        validProcessingScope(this.scope, this.pipelineBucket === PROD_VIDEO_BUCKET),
     };
     try {
       await this.storage.assertRoot();
@@ -78,7 +82,7 @@ export class WorkerHealthService implements OnApplicationBootstrap {
       checks.ffmpeg = false;
     }
     let databaseReady = true;
-    if (this.database) {
+    if (this.database && checks.config) {
       const postgres = await this.database.ping();
       checks.postgres = postgres;
       databaseReady = postgres;
@@ -93,7 +97,7 @@ export class WorkerHealthService implements OnApplicationBootstrap {
       databaseReady;
     const pipelineEnabled = this.pipelineMode?.enabled === true;
     let storageReady = false;
-    if (pipelineEnabled && this.objects) {
+    if (pipelineEnabled && checks.config && this.objects) {
       const bucketOk =
         this.pipelineBucket !== undefined &&
         this.objects.isEnabled() &&

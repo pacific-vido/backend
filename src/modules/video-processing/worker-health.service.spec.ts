@@ -90,21 +90,32 @@ describe('WorkerHealthService', () => {
     };
     const wrongBucket = await healthWith(true, true, productionStorage).readiness();
     expect(wrongBucket.processingReady).toBe(false);
-    const production = new WorkerHealthService(
-      { detect: async () => readyReport } as unknown as FfmpegCapabilities,
-      {
-        assertRoot: async () => undefined,
-        assertInfrastructureDisk: async () => undefined,
-      } as unknown as TemporaryStorage,
-      { ping: async () => true } as unknown as QueueDatabase,
-      { enabled: true },
-      productionStorage as unknown as StorageService,
-      PROD_VIDEO_BUCKET,
-    );
-    const productionReady = await production.readiness();
-    expect(productionReady.processingReady).toBe(true);
-    expect(JSON.stringify(productionReady)).not.toContain('secret');
-    expect(JSON.stringify(productionReady)).not.toContain(PROD_VIDEO_BUCKET);
+    for (const scope of [
+      { mode: 'canary', userId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', videoId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', jobId: null } as const,
+      { mode: 'all' } as const,
+      { mode: 'isolated' } as const,
+      undefined,
+    ]) {
+      const ping = vi.fn(async () => true);
+      const production = new WorkerHealthService(
+        { detect: async () => readyReport } as unknown as FfmpegCapabilities,
+        {
+          assertRoot: async () => undefined,
+          assertInfrastructureDisk: async () => undefined,
+        } as unknown as TemporaryStorage,
+        { ping } as unknown as QueueDatabase,
+        { enabled: true },
+        productionStorage as unknown as StorageService,
+        PROD_VIDEO_BUCKET,
+        scope,
+      );
+      const productionReady = await production.readiness();
+      const expected = scope?.mode === 'canary' || scope?.mode === 'all';
+      expect(productionReady.processingReady).toBe(expected);
+      expect(ping).toHaveBeenCalledTimes(expected ? 1 : 0);
+      expect(JSON.stringify(productionReady)).not.toContain('secret');
+      expect(JSON.stringify(productionReady)).not.toContain(PROD_VIDEO_BUCKET);
+    }
   });
 });
 
@@ -130,6 +141,7 @@ function healthWith(
       pingBucket: async () => storageUp,
     } as unknown as StorageService,
     DEV_VIDEO_BUCKET,
+    { mode: 'isolated' },
   );
 }
 

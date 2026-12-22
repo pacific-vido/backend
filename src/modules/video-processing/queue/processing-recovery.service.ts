@@ -1,10 +1,12 @@
-import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 import type { PrismaClient } from '../../../generated/prisma/client.js';
 import { RECOVERY_BATCH_SIZE } from '../worker.constants.js';
 import {
   canarySqlFlags,
-  PROCESSING_CANARY_SCOPE,
-  PROCESSING_SCOPE_REQUIRED,
+  PROCESSING_SCOPE,
+  ISOLATED_PROCESSING_SCOPE,
+  assertProcessingScope,
+  type ProcessingScope,
   type ProcessingCanaryScope,
 } from './processing-canary.js';
 import { recoverExpiredJob } from './processing-lease.service.js';
@@ -24,14 +26,15 @@ export async function recoverExpiredBatch(
   db: PrismaClient,
   limit = RECOVERY_BATCH_SIZE,
   onError: (error: unknown) => void = () => undefined,
-  scope: ProcessingCanaryScope | null = null,
+  scope: ProcessingScope = ISOLATED_PROCESSING_SCOPE,
 ): Promise<number> {
   if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
     throw new Error('RECOVERY_BATCH_INVALID');
   }
-  const candidates = scope === null
-    ? await expiredUnscoped(db, limit)
-    : await expiredScoped(db, limit, scope);
+  assertProcessingScope(scope);
+  const candidates = scope.mode === 'canary'
+    ? await expiredScoped(db, limit, scope)
+    : await expiredUnscoped(db, limit);
   const seen = new Set<string>();
   let changed = 0;
   for (const candidate of candidates) {
@@ -89,18 +92,14 @@ export class ProcessingRecoveryService {
 
   constructor(
     private readonly database: QueueDatabase,
-    @Optional() @Inject(PROCESSING_CANARY_SCOPE) private readonly scope: ProcessingCanaryScope | null = null,
-    @Optional() @Inject(PROCESSING_SCOPE_REQUIRED) private readonly scopeRequired = false,
+    @Inject(PROCESSING_SCOPE) private readonly scope: ProcessingScope,
   ) {}
 
   recoverBatch(): Promise<number> {
-    const scope = this.scope ?? null;
-    if (this.scopeRequired && scope === null) {
-      throw new Error('Refusing processing queue: canary scope is empty');
-    }
+    assertProcessingScope(this.scope);
     return recoverExpiredBatch(this.database, RECOVERY_BATCH_SIZE, (error) => {
       const name = error instanceof Error ? error.name : 'Error';
       this.logger.warn(`Processing recovery skipped a job (${name})`);
-    }, scope);
+    }, this.scope);
   }
 }

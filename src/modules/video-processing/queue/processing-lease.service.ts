@@ -1,7 +1,10 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import {
-  canarySqlFlags,
-  type ProcessingCanaryScope,
+  PROCESSING_SCOPE,
+  ISOLATED_PROCESSING_SCOPE,
+  assertProcessingScope,
+  jobMatchesScope,
+  type ProcessingScope,
 } from './processing-canary.js';
 import { Prisma, type PrismaClient } from '../../../generated/prisma/client.js';
 import { isErrorCode } from '../../videos/domain/limits.js';
@@ -74,9 +77,11 @@ export async function heartbeatJob(
   db: PrismaClient,
   job: ClaimedProcessingJob,
   leaseSeconds: number,
+  scope: ProcessingScope = ISOLATED_PROCESSING_SCOPE,
 ): Promise<HeartbeatResult> {
   assertWorkerId(job.lockedBy);
   assertLeaseSeconds(leaseSeconds);
+  if (!(await jobMatchesScope(db, job.id, job.videoId, scope))) return { ok: false };
   const rows = await db.$queryRaw<
     Array<{ leaseUntil: Date | string; attempts: number | bigint; fence: number | bigint }>
   >`
@@ -110,8 +115,10 @@ export async function applyActiveOutcome(
   db: PrismaClient,
   job: ClaimedProcessingJob,
   outcome: ProcessorOutcome,
+  scope: ProcessingScope = ISOLATED_PROCESSING_SCOPE,
 ): Promise<ApplyResult> {
   assertWorkerId(job.lockedBy);
+  if (!(await jobMatchesScope(db, job.id, job.videoId, scope))) return 'lost';
   const normalized = normalizeOutcome(outcome, job.attempts, job.maxAttempts);
   if (normalized.action === 'IGNORE') {
     return 'lost';
@@ -125,6 +132,7 @@ export async function applyActiveOutcome(
     await lockUserRow(tx, ownerId);
     await lockVideoRow(tx, job.videoId);
     await lockProcessingJobRow(tx, job.id);
+    if (!(await jobMatchesScope(tx, job.id, job.videoId, scope))) return 'lost';
     const row = await readState(tx, job.id, job.videoId, ownerId);
     if (row === null || !activelyOwned(row, job)) {
       return 'lost';
@@ -177,9 +185,9 @@ export async function recoverExpiredJob(
   db: PrismaClient,
   jobId: string,
   videoId: string,
-  scope: ProcessingCanaryScope | null = null,
+  scope: ProcessingScope = ISOLATED_PROCESSING_SCOPE,
 ): Promise<RecoveryResult> {
-  if (scope !== null && !(await jobMatchesCanary(db, jobId, videoId, scope))) {
+  if (!(await jobMatchesScope(db, jobId, videoId, scope))) {
     return 'skipped';
   }
   const ownerId = await lookupOwner(db, videoId);
@@ -191,6 +199,7 @@ export async function recoverExpiredJob(
     await lockUserRow(tx, ownerId);
     await lockVideoRow(tx, videoId);
     await lockProcessingJobRow(tx, jobId);
+    if (!(await jobMatchesScope(tx, jobId, videoId, scope))) return 'skipped';
     const row = await readState(tx, jobId, videoId, ownerId);
     if (row === null || row.jobStatus !== 'RUNNING' || !row.expired) {
       return 'skipped';
@@ -216,27 +225,6 @@ export async function recoverExpiredJob(
     await failVideoIfAllowed(tx, videoId, row.videoStatus);
     return 'changed';
   }, QUEUE_TRANSACTION);
-}
-
-async function jobMatchesCanary(
-  db: PrismaClient,
-  jobId: string,
-  videoId: string,
-  scope: ProcessingCanaryScope,
-): Promise<boolean> {
-  const flags = canarySqlFlags(scope);
-  const rows = await db.$queryRaw<Array<{ id: string }>>`
-    SELECT job.id
-    FROM video_processing_jobs AS job
-    INNER JOIN videos AS video ON video.id = job.video_id
-    WHERE job.id = CAST(${jobId} AS uuid)
-      AND job.video_id = CAST(${videoId} AS uuid)
-      AND video.owner_id = CAST(${flags.userId} AS uuid)
-      AND (CAST(${flags.hasVideo} AS integer) = 0 OR job.video_id = CAST(${flags.videoId} AS uuid))
-      AND (CAST(${flags.hasJob} AS integer) = 0 OR job.id = CAST(${flags.jobId} AS uuid))
-      AND (CAST(${flags.hasVideo} AS integer) = 1 OR CAST(${flags.hasJob} AS integer) = 1)
-  `;
-  return rows.length === 1;
 }
 
 async function lookupOwner(
@@ -502,17 +490,23 @@ function assertErrorCode(code: string): void {
 
 @Injectable()
 export class ProcessingLeaseService {
-  constructor(private readonly database: QueueDatabase) {}
+  constructor(
+    private readonly database: QueueDatabase,
+    @Inject(PROCESSING_SCOPE) private readonly scope: ProcessingScope,
+  ) {}
 
   heartbeat(job: ClaimedProcessingJob, leaseSeconds: number): Promise<HeartbeatResult> {
-    return heartbeatJob(this.database, job, leaseSeconds);
+    assertProcessingScope(this.scope);
+    return heartbeatJob(this.database, job, leaseSeconds, this.scope);
   }
 
   apply(job: ClaimedProcessingJob, outcome: ProcessorOutcome): Promise<ApplyResult> {
-    return applyActiveOutcome(this.database, job, outcome);
+    assertProcessingScope(this.scope);
+    return applyActiveOutcome(this.database, job, outcome, this.scope);
   }
 
   recover(jobId: string, videoId: string): Promise<RecoveryResult> {
-    return recoverExpiredJob(this.database, jobId, videoId);
+    assertProcessingScope(this.scope);
+    return recoverExpiredJob(this.database, jobId, videoId, this.scope);
   }
 }

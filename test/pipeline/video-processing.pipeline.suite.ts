@@ -242,8 +242,25 @@ describe.skipIf(database.status !== 'ready' || !optedIn)(
           return true;
         }
       }, 15_000);
+      // A different authenticated owner uploads after the first job finishes,
+      // using the same worker instance and isolated queue configuration.
+      const otherEmail = `${randomUUID()}${EMAIL_SUFFIX}`;
+      const other = await prisma.user.create({
+        data: { email: otherEmail, displayName: 'Pipeline second owner', passwordHash: PASSWORD_HASH, emailVerifiedAt: new Date('2026-05-01T00:00:00.000Z') },
+      });
+      const otherLogin = await request(api.getHttpServer()).post('/api/auth/login')
+        .send({ email: otherEmail, password: PASSWORD }).expect(200);
+      const otherId = await uploadOriginal(bytes, 'Second owner video', otherLogin.body.accessToken as string);
+      const second = await waitUntil(otherId, VideoProcessingStatus.READY, 120_000);
+      expect(other.id).not.toBe(userId);
+      expect((await prisma.video.findUniqueOrThrow({ where: { id: otherId } })).ownerId).toBe(other.id);
+      expect(second.job.status).toBe(VideoProcessingJobStatus.SUCCEEDED);
+      expect(second.files.map((file) => file.kind).sort()).toEqual(['ORIGINAL', 'POSTER', 'RENDITION', 'THUMBNAIL']);
+      await expectObjects(second);
+      const firstAfterSecond = await waitUntil(videoId, VideoProcessingStatus.READY, 1000);
+      expect(firstAfterSecond).toEqual(ready);
       note('done landscape');
-    });
+    }, 300_000);
 
     it('processes a vertical video', async () => {
       note('start vertical');
@@ -393,11 +410,11 @@ describe.skipIf(database.status !== 'ready' || !optedIn)(
       note('done rollback');
     });
 
-    async function uploadOriginal(bytes: Buffer, title: string): Promise<string> {
+    async function uploadOriginal(bytes: Buffer, title: string, actorToken = token): Promise<string> {
       const fingerprint = createHash('sha256').update(bytes).digest('hex');
       const response = await request(api.getHttpServer())
         .post('/api/videos')
-        .set('Authorization', `Bearer ${token}`)
+        .set('Authorization', `Bearer ${actorToken}`)
         .set('Idempotency-Key', randomUUID())
         .send({
           title,
@@ -428,7 +445,7 @@ describe.skipIf(database.status !== 'ready' || !optedIn)(
       }
       await request(api.getHttpServer())
         .post(`/api/videos/${body.videoId}/uploads/${body.sessionId}/complete`)
-        .set('Authorization', `Bearer ${token}`)
+        .set('Authorization', `Bearer ${actorToken}`)
         .send({ fileFingerprint: fingerprint, parts: etags })
         .expect(200);
       return body.videoId;

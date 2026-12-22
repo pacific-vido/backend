@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import { lockUserRow } from '../../../database/locks/user-lock.js';
 import { lockVideoRow } from '../../../database/locks/video-lock.js';
 import {
@@ -19,6 +19,8 @@ import {
   numberValue,
   type ClaimedProcessingJob,
 } from '../queue/processing-queue.types.js';
+import { PROD_VIDEO_BUCKET } from '../../storage/storage.constants.js';
+import { PROCESSING_SCOPE, ISOLATED_PROCESSING_SCOPE, assertProcessingScope, jobMatchesScope, type ProcessingScope } from '../queue/processing-canary.js';
 import { QueueDatabase } from '../queue/queue-database.js';
 import { runAfterDerivativeInsert } from './pipeline-hooks.js';
 import type { DerivativeRecord } from './processing-pipeline.types.js';
@@ -48,17 +50,24 @@ class PublicationAbort extends Error {
 
 @Injectable()
 export class ProcessingPublicationService {
-  constructor(private readonly database: QueueDatabase) {}
+  constructor(
+    private readonly database: QueueDatabase,
+    @Inject(PROCESSING_SCOPE) private readonly scope: ProcessingScope,
+  ) {}
 
   publish(input: PublishInput): Promise<PublicationResult> {
-    return publishProcessingResult(this.database, input);
+    assertProcessingScope(this.scope);
+    return publishProcessingResult(this.database, input, this.scope);
   }
 }
 
 export async function publishProcessingResult(
   db: QueueDatabase,
   input: PublishInput,
+  scope: ProcessingScope = ISOLATED_PROCESSING_SCOPE,
 ): Promise<PublicationResult> {
+  assertProcessingScope(scope, input.rendition.bucket === PROD_VIDEO_BUCKET || input.thumbnail.bucket === PROD_VIDEO_BUCKET || input.poster.bucket === PROD_VIDEO_BUCKET);
+  if (!(await jobMatchesScope(db, input.job.id, input.job.videoId, scope))) return { type: 'lost' };
   const ownerId = await lookupOwner(db, input.job.videoId);
   if (ownerId === null) {
     return { type: 'lost' };
@@ -69,6 +78,7 @@ export async function publishProcessingResult(
       await lockUserRow(tx, ownerId);
       await lockVideoRow(tx, input.job.videoId);
       await lockProcessingJobRow(tx, input.job.id);
+      if (!(await jobMatchesScope(tx, input.job.id, input.job.videoId, scope))) return { type: 'lost' };
       const row = await readOwned(tx, input.job, ownerId);
       if (row === null) {
         return { type: 'lost' };

@@ -477,10 +477,10 @@ async function makeProcessor(
       return objects.get(storageKey) ?? { exists: false };
     },
   } as unknown as StorageService;
-  const publication = new ProcessingPublicationService(database);
+  const publication = new ProcessingPublicationService(database, { mode: 'isolated' });
   const publish = vi.spyOn(publication, 'publish');
   const processor = new VideoProcessor(
-    new JobValidationService(database, DEV_VIDEO_BUCKET),
+    new JobValidationService(database, DEV_VIDEO_BUCKET, { mode: 'isolated' }),
     {
       download: async () => {
         await writeFile(paths.input, Buffer.alloc(4096));

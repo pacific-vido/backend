@@ -3,7 +3,7 @@ import { Logger } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { fileURLToPath } from 'node:url';
 import { resolvePipelineStartup } from './modules/video-processing/pipeline/pipeline.config.js';
-import { assertProductionProcessingUnavailable } from './modules/video-processing/pipeline/production-processing.config.js';
+import { productionScopeFact, assertProductionProcessingUnavailable } from './modules/video-processing/pipeline/production-processing.config.js';
 import { resolveOrphanSweep } from './modules/video-processing/pipeline/orphan-sweep.policy.js';
 import { resolveQueueStartup } from './modules/video-processing/queue/processing-queue.config.js';
 import { WorkerModule } from './modules/video-processing/video-processing.module.js';
@@ -72,7 +72,7 @@ function startupNote(
     return 'Processing queue is disabled.';
   }
   if (pipeline.mode === 'on' && pipeline.target === 'production') {
-    return 'Production canary processing pipeline is enabled.';
+    return `Production processing pipeline is enabled (scope=${productionScopeFact(process.env)}).`;
   }
   if (pipeline.mode === 'on' && pipeline.target === 'remote-staging') {
     return 'Remote staging processing pipeline is enabled.';
