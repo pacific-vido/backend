@@ -1,6 +1,9 @@
 import { Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module.js';
 import { StorageModule } from '../storage/storage.module.js';
+import { PlaybackController } from './playback.controller.js';
+import { PlaybackRateLimitService } from './playback-rate-limit.service.js';
+import { PlaybackService } from './playback.service.js';
 import { UploadLifecycleService } from './upload-lifecycle.service.js';
 import { UploadRateLimitService } from './upload-rate-limit.service.js';
 import { UploadReconciliationService } from './upload-reconciliation.service.js';
@@ -12,9 +15,11 @@ import { VideosService } from './videos.service.js';
 
 @Module({
   imports: [AuthModule, StorageModule],
-  controllers: [VideosController, UploadsController],
+  controllers: [VideosController, UploadsController, PlaybackController],
   providers: [
     VideosService,
+    PlaybackService,
+    PlaybackRateLimitService,
     UploadLifecycleService,
     UploadReconciliationService,
     UploadSessionsService,
