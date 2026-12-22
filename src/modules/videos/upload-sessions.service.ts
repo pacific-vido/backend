@@ -219,12 +219,16 @@ export class UploadSessionsService {
   ): Promise<UploadTerminalBody> {
     this.assertProductionUpload(actorId);
     this.assertClientParts(clientParts);
+    if (fileFingerprint !== undefined && !isSha256Hex(fileFingerprint)) {
+      throw videoValidation('fileFingerprint is invalid');
+    }
     const claimed = await this.lifecycle.claim(
       actorId,
       videoId,
       sessionId,
       'COMPLETE',
       now,
+      fileFingerprint,
     );
     if (claimed.type === 'terminal') {
       this.assertFingerprint(claimed.snapshot, fileFingerprint);

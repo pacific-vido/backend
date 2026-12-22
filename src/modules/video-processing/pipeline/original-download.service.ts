@@ -2,15 +2,22 @@ import { createWriteStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import { StorageService } from '../../storage/storage.service.js';
-import { DEV_VIDEO_BUCKET } from '../../storage/storage.constants.js';
+import {
+  DEV_VIDEO_BUCKET,
+  PROD_VIDEO_BUCKET,
+} from '../../storage/storage.constants.js';
 import { PipelineError } from './processing-pipeline.errors.js';
 import { DOWNLOAD_STALL_MS } from './processing-pipeline.policy.js';
+import { PIPELINE_BUCKET } from './pipeline.config.js';
 
 @Injectable()
 export class OriginalDownloadService {
-  constructor(private readonly storage: StorageService) {}
+  constructor(
+    private readonly storage: StorageService,
+    @Inject(PIPELINE_BUCKET) private readonly pipelineBucket: string,
+  ) {}
 
   async download(input: {
     bucket: string;
@@ -19,7 +26,13 @@ export class OriginalDownloadService {
     destination: string;
     signal: AbortSignal;
   }): Promise<{ bytes: number; downloadMs: number }> {
-    if (input.bucket !== DEV_VIDEO_BUCKET || this.storage.configuredBucket() !== input.bucket) {
+    if (
+      !originalDownloadAllowed(
+        input.bucket,
+        this.pipelineBucket,
+        this.storage.configuredBucket(),
+      )
+    ) {
       throw new PipelineError('retryable', 'PROCESSING_TEMPORARY');
     }
     if (!Number.isSafeInteger(Number(input.byteSize)) || input.byteSize < 1n) {
@@ -101,6 +114,17 @@ export async function writeBoundedFile(input: {
   if (size !== input.expectedBytes) {
     throw new PipelineError('retryable', 'PROCESSING_TEMPORARY');
   }
+}
+
+export function originalDownloadAllowed(
+  originalBucket: string,
+  pipelineBucket: string,
+  configuredBucket: string | null,
+): boolean {
+  if (originalBucket !== DEV_VIDEO_BUCKET && originalBucket !== PROD_VIDEO_BUCKET) {
+    return false;
+  }
+  return originalBucket === pipelineBucket && configuredBucket === originalBucket;
 }
 
 function monotonicMs(): number {

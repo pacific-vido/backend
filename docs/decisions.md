@@ -9,7 +9,7 @@ NestJS 12 packages are ESM-only. The current Nest CLI scaffolds Vitest, and rela
 - Config file is `prisma7.config.ts`. The CLI reads this name for Prisma ORM 7.10 and later.
 - The generator is `prisma-client` (not `prisma-client-js`), with `moduleFormat = "esm"` and output in `src/generated/prisma`.
 - That output is gitignored. `npm run build` runs `prisma generate` before `nest build`, including on Railway.
-- Runtime uses `@prisma/adapter-pg`. `PrismaPg` receives a `pg.PoolConfig` (`connectionString` and `connectionTimeoutMillis`). Application code does not create a `pg.Pool`.
+- Runtime uses `@prisma/adapter-pg`. `PrismaPg` receives a `pg.PoolConfig` (`connectionString`, `connectionTimeoutMillis`, and the UTC session option). Application code does not create a `pg.Pool`.
 - `prisma` and `dotenv` are production dependencies so `prisma migrate deploy` still exists after Railpack prunes devDependencies.
 - npm 11 blocks dependency install scripts until they are approved. `package.json` `allowScripts` allows the pinned Prisma engine scripts.
 
@@ -339,3 +339,7 @@ PV-VIDEO-008.7, 2026-12-15. The owner decided not to keep a separate permanent s
 API uploads in production stay off when R2 is configured. `VIDEO_UPLOADS=canary` allows one server user UUID. Abort of the caller's own session remains. The production upload sweeper does not start unless `UPLOAD_SWEEPER` and its confirm are set, and then only for that user unless uploads are explicitly enabled for everyone.
 
 `node dist/production-video-preflight.js` is read-only and was not run against production. The private hostname, port, and database name are still unconfirmed. No production connection, R2 call, migration, Railway edit, commit, or push was made. Production processing is NOT ACTIVATED. Production end-to-end verification is NOT VERIFIED. The runbook is [production-video-rollout.md](production-video-rollout.md).
+
+## API and worker database sessions use UTC
+
+PV-VIDEO-008.9, 2026-12-19. PostgreSQL `timestamptz` values are instants, but a non-UTC session can shift how the driver maps `Date` values and how `clock_timestamp()` comparisons are interpreted. The API `PrismaPg` pool and the worker queue pool both send the libpq startup option `-c timezone=UTC`. Because URL startup options can take precedence, the shared configuration also uses the pinned pg-pool's awaited onConnect hook to execute SET TIME ZONE 'UTC' before each new physical connection can be checked out. A failed initialization rejects that connection; subsequent connections run the same hook. Other URL parameters and startup options remain intact. This does not change the database server timezone, the schema, or Railway variables. After a connection succeeds, the process reads `current_setting('timezone')` and refuses a session that is not UTC, GMT, or Etc/UTC. A database that is unreachable at startup still leaves the API listening, as before. The worker readiness ping fails closed when that session check fails. Local integration clients use the same pool configuration, including when the isolated test database default timezone is not UTC.

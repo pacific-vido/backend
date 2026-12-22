@@ -10,7 +10,6 @@ import {
 } from '@aws-sdk/client-s3';
 import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { PrismaPg } from '@prisma/adapter-pg';
 import request from 'supertest';
 import type { App } from 'supertest/types.js';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
@@ -37,6 +36,7 @@ import {
 } from '../../src/modules/videos/upload-test-hooks.js';
 import {
   applyIntegrationSchema,
+  createIntegrationPrisma,
   resolveIntegrationDatabase,
 } from '../support/integration-database.js';
 
@@ -86,11 +86,7 @@ describe.skipIf(database.status !== 'ready' || !optedIn)(
       process.env.EMAIL_PROVIDER = 'log';
       process.env.JWT_SECRET = 'test-jwt-signing-key-9f3c2a7b1e8d4c6f';
       const { AppModule } = await import('../../src/app.module.js');
-      const adapter = new PrismaPg({
-        connectionString: url,
-        connectionTimeoutMillis: 5_000,
-      });
-      prisma = new PrismaClient({ adapter });
+      prisma = createIntegrationPrisma(url);
       await prisma.$connect();
       await cleanupUsers(prisma);
       const opened = createObjectStorage(r2, { logger: { warn() {} } });

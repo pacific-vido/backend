@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { PrismaClient } from '../src/generated/prisma/client.js';
 import {
@@ -28,6 +27,7 @@ import { RoomsService } from '../src/modules/rooms/rooms.service.js';
 import { UploadSweeperService } from '../src/modules/videos/upload-sweeper.service.js';
 import {
   applyIntegrationSchema,
+  createIntegrationPrisma,
   resolveIntegrationDatabase,
 } from './support/integration-database.js';
 import { FakeObjectStorage } from './support/fake-object-storage.js';
@@ -48,11 +48,7 @@ describe.skipIf(ready === undefined)('PostgreSQL video upload lifecycle', () => 
 
   beforeAll(async () => {
     applyIntegrationSchema(url);
-    const adapter = new PrismaPg({
-      connectionString: url,
-      connectionTimeoutMillis: 5_000,
-    });
-    prisma = new PrismaClient({ adapter });
+    prisma = createIntegrationPrisma(url);
     await prisma.$connect();
     storage = new FakeObjectStorage();
     const storageService = storage as unknown as StorageService;
@@ -651,6 +647,66 @@ describe.skipIf(ready === undefined)('PostgreSQL video upload lifecycle', () => 
     const room = await prisma.room.findUniqueOrThrow({ where: { id: roomId } });
     expect(room.title).toBe('Renamed upload room');
     expect(await prisma.roomVideo.count({ where: { roomId } })).toBe(1);
+  });
+
+  it('rejects a mismatched fingerprint without storage or state changes', async () => {
+    const ownerId = await createUser(prisma);
+    const created = await create(sessions, ownerId, 'Fingerprint');
+    await stage(prisma, storage, created.body.sessionId);
+    const before = await prisma.videoUploadSession.findUniqueOrThrow({
+      where: { id: created.body.sessionId },
+    });
+    const parts = await clientParts(prisma, created.body.sessionId);
+    await expect(
+      sessions.complete(
+        ownerId,
+        created.body.videoId,
+        created.body.sessionId,
+        parts,
+        'ef'.repeat(32),
+      ),
+    ).rejects.toMatchObject({ response: { code: 'CONFLICT' } });
+    const rejected = await prisma.videoUploadSession.findUniqueOrThrow({
+      where: { id: created.body.sessionId },
+    });
+    expect(rejected.status).toBe(VideoUploadSessionStatus.OPEN);
+    expect(rejected.fence).toBe(before.fence);
+    expect(rejected.leaseUntil).toEqual(before.leaseUntil);
+    expect(storage.completeCalls).toBe(0);
+    expect(await activeJobCount(prisma, created.body.videoId)).toBe(0);
+    const recovery = new UploadReconciliationService(
+      lifecycle,
+      storage as unknown as StorageService,
+    );
+    await recovery.recoverCompleting(
+      created.body.sessionId,
+      new Date(Date.now() + 60_000),
+    );
+    expect(
+      (
+        await prisma.videoUploadSession.findUniqueOrThrow({
+          where: { id: created.body.sessionId },
+        })
+      ).status,
+    ).toBe(VideoUploadSessionStatus.OPEN);
+    expect(storage.completeCalls).toBe(0);
+    const completed = await sessions.complete(
+      ownerId,
+      created.body.videoId,
+      created.body.sessionId,
+      parts,
+      FINGERPRINT,
+    );
+    expect(completed.status).toBe(VideoUploadSessionStatus.COMPLETED);
+    const again = await sessions.complete(
+      ownerId,
+      created.body.videoId,
+      created.body.sessionId,
+      parts,
+      FINGERPRINT,
+    );
+    expect(again.status).toBe(VideoUploadSessionStatus.COMPLETED);
+    expect(await activeJobCount(prisma, created.body.videoId)).toBe(1);
   });
 });
 

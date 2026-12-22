@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import {
   PrismaClient,
@@ -24,6 +23,7 @@ import { QueueDatabase } from '../src/modules/video-processing/queue/queue-datab
 import { createWorkerId } from '../src/modules/video-processing/queue/worker-identity.js';
 import {
   applyIntegrationSchema,
+  createIntegrationPrisma,
   resolveIntegrationDatabase,
 } from './support/integration-database.js';
 
@@ -37,9 +37,7 @@ describe.skipIf(ready === undefined)('production canary scope on local PostgreSQ
 
   beforeAll(async () => {
     applyIntegrationSchema(url);
-    db = new PrismaClient({
-      adapter: new PrismaPg({ connectionString: url, connectionTimeoutMillis: 5_000 }),
-    });
+    db = createIntegrationPrisma(url);
     await db.$connect();
   });
 

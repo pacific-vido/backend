@@ -3,7 +3,6 @@ import {
   BadRequestException,
   ConflictException,
 } from '@nestjs/common';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { PrismaService } from '../src/database/prisma.service.js';
 import { setBeforeUserLockHook } from '../src/database/locks/user-lock.js';
@@ -22,6 +21,7 @@ import { RoomMembersService } from '../src/modules/rooms/services/room-members.s
 import { RoomsService } from '../src/modules/rooms/rooms.service.js';
 import {
   applyIntegrationSchema,
+  createIntegrationPrisma,
   resolveIntegrationDatabase,
 } from './support/integration-database.js';
 
@@ -35,11 +35,7 @@ describe.skipIf(ready === undefined)('PostgreSQL room membership', () => {
 
   beforeAll(async () => {
     applyIntegrationSchema(url);
-    const adapter = new PrismaPg({
-      connectionString: url,
-      connectionTimeoutMillis: 5_000,
-    });
-    prisma = new PrismaClient({ adapter });
+    prisma = createIntegrationPrisma(url);
     await prisma.$connect();
   });
 

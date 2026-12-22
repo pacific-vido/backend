@@ -1,6 +1,5 @@
 import { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { randomUUID } from 'node:crypto';
 import request from 'supertest';
 import type { App } from 'supertest/types.js';
@@ -25,6 +24,7 @@ import {
 import { partContentLength } from '../src/modules/videos/domain/part-plan.js';
 import {
   applyIntegrationSchema,
+  createIntegrationPrisma,
   resolveIntegrationDatabase,
 } from './support/integration-database.js';
 import { FakeObjectStorage } from './support/fake-object-storage.js';
@@ -51,11 +51,7 @@ describe.skipIf(ready === undefined)('videos upload HTTP', () => {
 
   beforeAll(async () => {
     applyIntegrationSchema(url);
-    const adapter = new PrismaPg({
-      connectionString: url,
-      connectionTimeoutMillis: 5_000,
-    });
-    prisma = new PrismaClient({ adapter });
+    prisma = createIntegrationPrisma(url);
     await prisma.$connect();
     await cleanup(prisma, true);
     storage = new FakeObjectStorage();
@@ -77,7 +73,7 @@ describe.skipIf(ready === undefined)('videos upload HTTP', () => {
     viewer = await actor(prisma, app, 'viewer');
     admin = await actor(prisma, app, 'admin', 'SUPER_ADMIN');
     blocked = await actor(prisma, app, 'blocked');
-  });
+  }, 60_000);
 
   afterEach(async () => {
     storage?.reset();
