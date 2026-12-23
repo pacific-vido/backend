@@ -20,7 +20,9 @@ function ready(overrides: Partial<PreflightFacts> = {}): PreflightFacts {
     queue: 'off',
     pipeline: 'off',
     orphan: 'off',
-    canary: 'empty',
+    scope: 'unset',
+    authorized: false,
+    processingRequested: false,
     uploads: 'off',
     ffmpeg: true,
     ffprobe: true,
@@ -42,6 +44,9 @@ function ready(overrides: Partial<PreflightFacts> = {}): PreflightFacts {
       runningJobs: 0,
       pendingJobs: 0,
       pendingOutsideCanary: null,
+      pendingDue: 0,
+      pendingFuture: 0,
+      pendingUnexpected: 0,
       activeUploadsOutsideCanary: null,
     },
     ...overrides,
@@ -81,20 +86,39 @@ describe('production preflight', () => {
     expect(assessProductionPreflight(ready({
       queue: 'on',
       release: 'closed',
-      canary: 'empty',
+      scope: 'unset',
+    authorized: false,
     })).exitCode).toBe(1);
     const scoped = assessProductionPreflight(ready({
-      canary: 'ready',
+      scope: 'canary',
       postgres: { ...ready().postgres!, pendingJobs: 1, pendingOutsideCanary: 0 },
     }));
     expect(scoped.exitCode).toBe(0);
     expect(assessProductionPreflight(ready({
-      canary: 'ready',
+      scope: 'canary',
       postgres: { ...ready().postgres!, pendingJobs: 2, pendingOutsideCanary: 1 },
     })).exitCode).toBe(1);
     expect(JSON.stringify(assessProductionPreflight(ready({ bucket: 'prod' })).lines)).not.toContain(
       PROD_VIDEO_BUCKET,
     );
+  });
+
+  it('allows expected pending general work but stops for unexpected or running work', () => {
+    const normal = ready({
+      scope: 'all',
+      postgres: { ...ready().postgres!, pendingJobs: 3, pendingDue: 2, pendingFuture: 1 },
+    });
+    expect(assessProductionPreflight(normal)).toMatchObject({ exitCode: 0 });
+    expect(assessProductionPreflight(normal).lines).toContain('jobs-pending-due=2');
+    expect(assessProductionPreflight(normal).lines).toContain('jobs-pending-future=1');
+    expect(assessProductionPreflight({ ...normal, postgres: { ...normal.postgres!, pendingUnexpected: 1 } }).exitCode).toBe(1);
+    expect(assessProductionPreflight({ ...normal, postgres: { ...normal.postgres!, runningJobs: 1 } }).exitCode).toBe(1);
+    expect(assessProductionPreflight({ ...normal, postgres: { ...normal.postgres!, activeUploadSessions: 1 } }).exitCode).toBe(1);
+    expect(assessProductionPreflight({ ...normal, scope: 'invalid' }).exitCode).toBe(1);
+    expect(assessProductionPreflight({ ...normal, processingRequested: true }).exitCode).toBe(1);
+    expect(assessProductionPreflight({ ...normal, queue: 'invalid' }).exitCode).toBe(1);
+    expect(assessProductionPreflight({ ...normal, queue: 'on', pipeline: 'on', release: 'open' }).exitCode).toBe(1);
+    expect(assessProductionPreflight({ ...normal, queue: 'on', pipeline: 'on', release: 'open', authorized: true }).exitCode).toBe(0);
   });
 
   it('opens PostgreSQL through a read-only transaction helper', () => {

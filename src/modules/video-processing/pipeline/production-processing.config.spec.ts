@@ -180,7 +180,7 @@ describe('production processing gate', () => {
     ).toThrow(/test database/);
   });
 
-  it('refuses an empty canary scope and does not release general processing', () => {
+  it('refuses an empty canary scope and unconfirmed general processing', () => {
     expect(() =>
       assertProductionAuthorized(
         productionEnv({
@@ -192,9 +192,72 @@ describe('production processing gate', () => {
     ).toThrow(/canary scope is empty/);
     expect(() =>
       assertProductionAuthorized(productionEnv({ WORKER_PROCESSING_SCOPE: 'all' })),
-    ).toThrow(/general processing is not released/);
+    ).toThrow(/general processing confirmation is missing/);
     const scope = assertProductionAuthorized(productionEnv());
-    expect(scope).toEqual({ userId: USER, videoId: VIDEO, jobId: JOB });
+    expect(scope).toEqual({ mode: 'canary', userId: USER, videoId: VIDEO, jobId: JOB });
+  });
+
+  describe('explicit general scope', () => {
+    function general(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+      return productionEnv({
+        WORKER_PROCESSING_SCOPE: 'all',
+        WORKER_GENERAL_PROCESSING_CONFIRM: 'pacificvido-general-processing',
+        WORKER_CANARY_USER_ID: undefined,
+        WORKER_CANARY_VIDEO_ID: '',
+        WORKER_CANARY_JOB_ID: undefined,
+        ...overrides,
+      });
+    }
+
+    it('authorizes the explicit all scope without connecting or opening uploads', () => {
+      const env = general();
+      expect(assertProductionAuthorized(env)).toEqual({ mode: 'all' });
+      expect(evaluateProductionProcessing(env)).toMatchObject({ authorized: true, scope: 'all' });
+      expect(resolveQueueStartup(env)).toEqual({ mode: 'production', url: URL });
+      expect(resolvePipelineStartup(env)).toMatchObject({ mode: 'on', target: 'production' });
+      expect(resolveOrphanSweep(env)).toEqual({ enabled: false });
+      expect(env.VIDEO_UPLOADS).toBeUndefined();
+    });
+
+    it.each([
+      { WORKER_GENERAL_PROCESSING_CONFIRM: undefined },
+      { WORKER_GENERAL_PROCESSING_CONFIRM: 'pacificvido-general-processing ' },
+      { WORKER_CANARY_USER_ID: USER },
+      { WORKER_CANARY_VIDEO_ID: VIDEO },
+      { WORKER_CANARY_JOB_ID: JOB },
+      { WORKER_CANARY_JOB_ID: ' ' },
+      { WORKER_PROCESSING_SCOPE: undefined },
+      { WORKER_PROCESSING_SCOPE: 'ALL' },
+      { WORKER_PRODUCTION_RELEASE: undefined },
+      { WORKER_PRODUCTION_CONFIRM: undefined },
+      { WORKER_QUEUE_CONFIRM: undefined },
+      { WORKER_PIPELINE_CONFIRM: undefined },
+      { WORKER_PIPELINE: 'off' },
+      { WORKER_PROCESSING_QUEUE: 'off' },
+      { RAILWAY_ENVIRONMENT_NAME: 'staging' },
+      { WORKER_PRODUCTION_DATABASE_NAME: 'other' },
+      { WORKER_DATABASE_MODE: 'local' },
+      { WORKER_DATABASE_MODE: 'remote-staging' },
+      { NODE_ENV: 'test' },
+      { R2_BUCKET: DEV_VIDEO_BUCKET },
+      { R2_SECRET_ACCESS_KEY: '' },
+      { WORKER_ORPHAN_SWEEP: 'on' },
+    ])('refuses a malformed or partially confirmed all request: %j', (overrides) => {
+      const env = general(overrides);
+      expect(evaluateProductionProcessing(env).authorized).toBe(false);
+      expect(() => assertProductionAuthorized(env)).toThrow();
+      expect(() => assertProductionProcessingUnavailable(env)).toThrow();
+    });
+
+    it('permits infrastructure-only preparation with the queue and pipeline off', () => {
+      const env = general({
+        WORKER_PROCESSING_QUEUE: 'off', WORKER_PIPELINE: 'off',
+        WORKER_PRODUCTION_PROCESSING: 'off', WORKER_PRODUCTION_RELEASE: undefined,
+      });
+      expect(() => assertProductionProcessingUnavailable(env)).not.toThrow();
+      expect(resolveQueueStartup(env)).toEqual({ mode: 'off' });
+      expect(resolvePipelineStartup(env)).toEqual({ mode: 'off' });
+    });
   });
 
   it('accepts a complete canary configuration without opening a connection', () => {

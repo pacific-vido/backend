@@ -1,9 +1,11 @@
-import { Inject, Injectable, Optional } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import type { PrismaClient } from '../../../generated/prisma/client.js';
 import {
   canarySqlFlags,
-  PROCESSING_CANARY_SCOPE,
-  PROCESSING_SCOPE_REQUIRED,
+  PROCESSING_SCOPE,
+  ISOLATED_PROCESSING_SCOPE,
+  assertProcessingScope,
+  type ProcessingScope,
   type ProcessingCanaryScope,
 } from './processing-canary.js';
 import {
@@ -36,15 +38,16 @@ export async function claimNextJob(
   db: PrismaClient,
   workerId: string,
   leaseSeconds: number,
-  scope: ProcessingCanaryScope | null = null,
+  scope: ProcessingScope = ISOLATED_PROCESSING_SCOPE,
 ): Promise<ClaimedProcessingJob | null> {
   assertWorkerId(workerId);
   if (!Number.isInteger(leaseSeconds) || leaseSeconds < 1 || leaseSeconds > 86_400) {
     throw new Error('LEASE_SECONDS_INVALID');
   }
-  const rows = scope === null
-    ? await claimUnscoped(db, workerId, leaseSeconds)
-    : await claimScoped(db, workerId, leaseSeconds, scope);
+  assertProcessingScope(scope);
+  const rows = scope.mode === 'canary'
+    ? await claimScoped(db, workerId, leaseSeconds, scope)
+    : await claimUnscoped(db, workerId, leaseSeconds);
   return mapClaim(rows[0], workerId);
 }
 
@@ -169,15 +172,11 @@ function mapClaim(row: ClaimRow | undefined, workerId: string): ClaimedProcessin
 export class ProcessingClaimService {
   constructor(
     private readonly database: QueueDatabase,
-    @Optional() @Inject(PROCESSING_CANARY_SCOPE) private readonly scope: ProcessingCanaryScope | null = null,
-    @Optional() @Inject(PROCESSING_SCOPE_REQUIRED) private readonly scopeRequired = false,
+    @Inject(PROCESSING_SCOPE) private readonly scope: ProcessingScope,
   ) {}
 
   claim(workerId: string, leaseSeconds: number): Promise<ClaimedProcessingJob | null> {
-    const scope = this.scope ?? null;
-    if (this.scopeRequired && scope === null) {
-      throw new Error('Refusing processing queue: canary scope is empty');
-    }
-    return claimNextJob(this.database, workerId, leaseSeconds, scope);
+    assertProcessingScope(this.scope);
+    return claimNextJob(this.database, workerId, leaseSeconds, this.scope);
   }
 }

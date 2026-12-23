@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   PrismaClient,
   VideoFileKind,
@@ -11,14 +11,19 @@ import {
   renditionStorageKey,
   thumbnailStorageKey,
 } from '../src/modules/storage/storage-key.factory.js';
-import { DEV_VIDEO_BUCKET } from '../src/modules/storage/storage.constants.js';
+import { DEV_VIDEO_BUCKET, PROD_VIDEO_BUCKET } from '../src/modules/storage/storage.constants.js';
 import type { DerivativeRecord } from '../src/modules/video-processing/pipeline/processing-pipeline.types.js';
 import { publishProcessingResult } from '../src/modules/video-processing/pipeline/processing-publication.service.js';
-import type { ProcessingCanaryScope } from '../src/modules/video-processing/queue/processing-canary.js';
-import { claimNextJob } from '../src/modules/video-processing/queue/processing-claim.service.js';
-import { recoverExpiredJob } from '../src/modules/video-processing/queue/processing-lease.service.js';
-import { recoverExpiredBatch } from '../src/modules/video-processing/queue/processing-recovery.service.js';
+import { JobValidationService } from '../src/modules/video-processing/pipeline/job-validation.service.js';
+import type { ProcessingCanaryScope, ProcessingScope } from '../src/modules/video-processing/queue/processing-canary.js';
+import { ProcessingClaimService, claimNextJob } from '../src/modules/video-processing/queue/processing-claim.service.js';
+import { ProcessingLeaseService, applyActiveOutcome, heartbeatJob, recoverExpiredJob } from '../src/modules/video-processing/queue/processing-lease.service.js';
+import { ProcessingRecoveryService, recoverExpiredBatch } from '../src/modules/video-processing/queue/processing-recovery.service.js';
 import type { ClaimedProcessingJob } from '../src/modules/video-processing/queue/processing-queue.types.js';
+import { ProcessingQueueService } from '../src/modules/video-processing/queue/processing-queue.service.js';
+import { ProcessingWorkerService } from '../src/modules/video-processing/worker/processing-worker.service.js';
+import type { WorkerSettings } from '../src/modules/video-processing/worker.config.js';
+import { readProductionPreflightPostgres } from '../src/production-video-preflight.js';
 import { QueueDatabase } from '../src/modules/video-processing/queue/queue-database.js';
 import { createWorkerId } from '../src/modules/video-processing/queue/worker-identity.js';
 import {
@@ -85,6 +90,152 @@ describe.skipIf(ready === undefined)('production canary scope on local PostgreSQ
     expect(stored.attempts).toBe(1);
     expect(stored.fence).toBe(1);
     expect(stored.lastErrorCode).toBeNull();
+  });
+
+  it('general scope claims sequentially across owners, preserves future work and recovers expired leases', async () => {
+    const scope: ProcessingScope = { mode: 'all' };
+    const first = await createProcessingVideo(db);
+    const firstId = await createJob(db, first);
+    const worker = createWorkerId();
+    const a = await claimNextJob(db, worker, 60, scope);
+    if (!a) throw new Error('expected first claim');
+    expect(a.id).toBe(firstId);
+    const second = await createProcessingVideo(db);
+    const secondId = await createJob(db, second);
+    expect(second.ownerId).not.toBe(first.ownerId);
+    const future = await createProcessingVideo(db);
+    const futureId = await createJob(db, future);
+    await db.videoProcessingJob.update({ where: { id: futureId }, data: { runAfter: new Date(Date.now() + 3600000) } });
+    const database = db as unknown as QueueDatabase;
+    const guard = new JobValidationService(database, DEV_VIDEO_BUCKET, scope);
+    expect((await guard.guard(a)).type).toBe('ready');
+    expect((await publishProcessingResult(database, pack(first, a), scope)).type).toBe('published');
+    const claims = await Promise.all([
+      claimNextJob(db, worker, 60, scope),
+      claimNextJob(db, createWorkerId(), 60, scope),
+    ]);
+    const claimedJobs = claims.filter((job): job is ClaimedProcessingJob => job !== null);
+    expect(claimedJobs).toHaveLength(1);
+    const b = claimedJobs[0]!;
+    expect(b.id).toBe(secondId);
+    expect(await recoverExpiredBatch(db, 10, () => undefined, scope)).toBe(0);
+    await expireLease(db, b.id);
+    expect(await recoverExpiredBatch(db, 10, () => undefined, scope)).toBe(1);
+    const restarted = await claimNextJob(db, createWorkerId(), 60, scope);
+    if (!restarted) throw new Error('expected recovered claim');
+    expect(restarted.id).toBe(secondId);
+    expect(restarted.attempts).toBe(2);
+    expect(restarted.fence).toBe(2);
+    expect(await publishProcessingResult(database, pack(second, b), scope)).toEqual({ type: 'lost' });
+    expect(await publishProcessingResult(database, pack(second, restarted), scope)).toEqual({ type: 'published' });
+    expect(await claimNextJob(db, worker, 60, scope)).toBeNull();
+    expect((await loadJob(db, futureId)).attempts).toBe(0);
+    for (const fixture of [first, second]) {
+      expect((await db.video.findUniqueOrThrow({ where: { id: fixture.videoId } })).processingStatus).toBe('READY');
+      const files = await db.videoFile.findMany({ where: { videoId: fixture.videoId } });
+      expect(files).toHaveLength(4);
+      expect(files.find((file) => file.kind === 'ORIGINAL')?.id).toBe(fixture.fileId);
+    }
+  });
+
+  it('polls new jobs from two owners with one running worker and unchanged scope', async () => {
+    const scope: ProcessingScope = { mode: 'all' };
+    const database = db as unknown as QueueDatabase;
+    const settings = { env: { leaseSeconds: 60, heartbeatSeconds: 20, pollIntervalMs: 100, shutdownTimeoutSeconds: 1 } } as WorkerSettings;
+    const queue = new ProcessingQueueService(
+      new ProcessingClaimService(database, scope),
+      new ProcessingLeaseService(database, scope),
+      new ProcessingRecoveryService(database, scope),
+      settings,
+    );
+    const first = await createProcessingVideo(db);
+    const firstId = await createJob(db, first);
+    const fixtures = new Map([[first.videoId, first]]);
+    const processed: string[] = [];
+    // Synthetic processor exercises real scheduling and fenced DB publication;
+    // actual media and object bytes are covered only by the opt-in R2 suite.
+    const worker = new ProcessingWorkerService(queue, settings, {
+      realPipeline: false,
+      async process(job) {
+        const fixture = fixtures.get(job.videoId);
+        if (!fixture) return { kind: 'LOST' };
+        const result = await publishProcessingResult(database, pack(fixture, job), scope);
+        if (result.type !== 'published') return { kind: 'LOST' };
+        processed.push(job.id);
+        return { kind: 'PUBLISHED' };
+      },
+    });
+    worker.start();
+    try {
+      await vi.waitFor(() => expect(processed).toEqual([firstId]), { timeout: 5000 });
+      const second = await createProcessingVideo(db);
+      fixtures.set(second.videoId, second);
+      const secondId = await createJob(db, second);
+      await vi.waitFor(() => expect(processed).toEqual([firstId, secondId]), { timeout: 5000 });
+      expect(second.ownerId).not.toBe(first.ownerId);
+      expect((await loadJob(db, secondId)).status).toBe('SUCCEEDED');
+      expect((await db.video.findUniqueOrThrow({ where: { id: second.videoId } })).processingStatus).toBe('READY');
+    } finally {
+      await worker.shutdown();
+    }
+  });
+
+  it('preflight reads due, future and unexpected job counts using only synthetic local DB metadata', async () => {
+    const due = await createProcessingVideo(db, PROD_VIDEO_BUCKET);
+    const dueId = await createJob(db, due);
+    const future = await createProcessingVideo(db, PROD_VIDEO_BUCKET);
+    const futureId = await createJob(db, future);
+    await db.videoProcessingJob.update({ where: { id: futureId }, data: { runAfter: new Date(Date.now() + 3600000) } });
+    const invalid = await createProcessingVideo(db);
+    await createJob(db, invalid);
+    const database = db as unknown as QueueDatabase;
+    const facts = await readProductionPreflightPostgres(database, {
+      WORKER_PROCESSING_SCOPE: 'all', WORKER_GENERAL_PROCESSING_CONFIRM: 'pacificvido-general-processing',
+    });
+    expect(facts).toMatchObject({ runningJobs: 0, pendingJobs: 3, pendingDue: 1, pendingFuture: 1, pendingUnexpected: 1, pendingOutsideCanary: null });
+    const canary = await readProductionPreflightPostgres(database, {
+      WORKER_PROCESSING_SCOPE: 'canary', WORKER_CANARY_USER_ID: due.ownerId,
+      WORKER_CANARY_VIDEO_ID: due.videoId, WORKER_CANARY_JOB_ID: dueId,
+    });
+    expect(canary.pendingOutsideCanary).toBe(2);
+    expect((await loadJob(db, dueId)).attempts).toBe(0);
+  });
+
+  it('rejects other-owner and other-job entrypoints even with a live foreign lease', async () => {
+    const allowed = await createProcessingVideo(db);
+    const other = await createProcessingVideo(db);
+    const allowedId = await createJob(db, allowed);
+    const otherId = await createJob(db, other);
+    const scope = scopeFor(allowed, allowedId);
+    const wrongPair = { ...scope, jobId: otherId };
+    expect(await claimNextJob(db, createWorkerId(), 60, wrongPair)).toBeNull();
+    const claim = await claimNextJob(db, createWorkerId(), 60, scopeFor(other, otherId));
+    if (!claim) throw new Error('expected other claim');
+    const original = await loadJob(db, otherId);
+    const database = db as unknown as QueueDatabase;
+    const guard = new JobValidationService(database, DEV_VIDEO_BUCKET, scope);
+    expect(await guard.guard(claim)).toEqual({ type: 'lost' });
+    expect(await heartbeatJob(db, claim, 60, scope)).toEqual({ ok: false });
+    expect(await applyActiveOutcome(db, claim, { kind: 'CANCEL' }, scope)).toBe('lost');
+    expect(await publishProcessingResult(database, pack(other, claim), scope)).toEqual({ type: 'lost' });
+    expect(await loadJob(db, otherId)).toEqual(original);
+    expect(await db.videoFile.count({ where: { videoId: other.videoId } })).toBe(1);
+  });
+
+  it('does not publish an invalid source or an unready video', async () => {
+    const scope: ProcessingScope = { mode: 'all' };
+    const fixture = await createProcessingVideo(db);
+    const jobId = await createJob(db, fixture);
+    const job = await claimNextJob(db, createWorkerId(), 60, scope);
+    if (!job) throw new Error('expected claim');
+    expect(job.id).toBe(jobId);
+    const database = db as unknown as QueueDatabase;
+    const validation = new JobValidationService(database, DEV_VIDEO_BUCKET, scope);
+    expect(await validation.guard({ ...job, sourceFileId: randomUUID() })).toEqual({ type: 'lost' });
+    await db.video.update({ where: { id: fixture.videoId }, data: { processingStatus: 'FAILED' } });
+    expect((await validation.guard(job)).type).not.toBe('ready');
+    expect(await publishProcessingResult(database, pack(fixture, job), scope)).toEqual({ type: 'lost' });
+    expect(await db.videoFile.count({ where: { videoId: fixture.videoId } })).toBe(1);
   });
 
   it('publishes the canary job once and refuses a stale fence or an expired lease', async () => {
@@ -171,10 +322,10 @@ interface Fixture {
 }
 
 function scopeFor(created: Fixture, jobId: string): ProcessingCanaryScope {
-  return { userId: created.ownerId, videoId: created.videoId, jobId };
+  return { mode: 'canary', userId: created.ownerId, videoId: created.videoId, jobId };
 }
 
-async function createProcessingVideo(database: PrismaClient): Promise<Fixture> {
+async function createProcessingVideo(database: PrismaClient, bucket: string = DEV_VIDEO_BUCKET): Promise<Fixture> {
   const owner = await database.user.create({
     data: {
       email: `${randomUUID()}${EMAIL_SUFFIX}`,
@@ -192,7 +343,7 @@ async function createProcessingVideo(database: PrismaClient): Promise<Fixture> {
     data: {
       videoId: video.id,
       kind: VideoFileKind.ORIGINAL,
-      bucket: DEV_VIDEO_BUCKET,
+      bucket,
       storageKey: `videos/${video.id}/original/${randomUUID()}`,
       byteSize: 4096n,
       mimeType: 'video/mp4',

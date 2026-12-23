@@ -118,12 +118,12 @@ If the project is on Free or Trial, do not start the real pipeline on that servi
 | Where | developer machine | Railway worker, after a reviewed allowlist entry | existing production API, PostgreSQL, and `video-worker-dev`, only after the owner follows the runbook |
 | `WORKER_DATABASE_MODE` | unset or `local` | `remote-staging` | `production`, still closed without the release token |
 | Database | localhost, name contains `test`, not `prod` | private `*.railway.internal:5432`, declared host/port/name, allowlist | same private shape, declared host/port/name, Railway environment `production` |
-| Extra confirms | queue and pipeline | those, plus `pacificvido-remote-staging` and `pacificvido-staging-isolated` | release token, `pacificvido-production-processing`, and a canary scope |
+| Extra confirms | queue and pipeline | those, plus `pacificvido-remote-staging` and `pacificvido-staging-isolated` | release token, `pacificvido-production-processing`, and explicit canary or all scope (all additionally needs `pacificvido-general-processing` and empty worker canary IDs) |
 | `NODE_ENV` | not `production` | image default `production` is allowed when every staging flag is set | `production` is required and is not sufficient |
 | Bucket | `pacificvido-dev-videos` | `pacificvido-dev-videos` | `pacificvido-prod-videos` only |
 | Queue off | no connection | no connection | no connection |
 
-`PRODUCTION_PROCESSING_RELEASED` stays `false` in source. The runtime gate is `WORKER_PRODUCTION_RELEASE`, and a deploy does not set it. `WORKER_PRODUCTION_PROCESSING=on` or `R2_BUCKET=pacificvido-prod-videos` without the full production checklist still refuses to start. Staging does not remove that gate. The owner is not keeping a separate permanent staging platform. The production runbook is [production-video-rollout.md](production-video-rollout.md). Production processing has not been activated.
+`PRODUCTION_PROCESSING_RELEASED` stays `false` in source. The runtime gate is `WORKER_PRODUCTION_RELEASE`, and a deploy does not set it. `WORKER_PRODUCTION_PROCESSING=on` or `R2_BUCKET=pacificvido-prod-videos` without the full production checklist still refuses to start. Staging does not remove that gate. The owner is not keeping a separate permanent staging platform. The production runbook is [production-video-rollout.md](production-video-rollout.md). General production processing is not activated or verified by PV-VIDEO-008.10. Actual production state was not queried.
 
 ## PostgreSQL private network
 
@@ -230,7 +230,7 @@ R2 on the API is all five or none. A production API uses `R2_BUCKET=pacificvido-
 
 ## Production configuration
 
-Prepared, not activated. The variable blocks, the read-only preflight, the canary scope, and the emergency stop are in [production-video-rollout.md](production-video-rollout.md). Setting the production flags without `WORKER_PRODUCTION_RELEASE=pacificvido-production-released` still refuses to start before connecting. Do not deploy those flags until that runbook's preflight exits 0.
+Prepared, not activated. The variable blocks, the read-only preflight, the canary/general scope, and the emergency stop are in [production-video-rollout.md](production-video-rollout.md). Setting the production flags without `WORKER_PRODUCTION_RELEASE=pacificvido-production-released` still refuses to start before connecting. Never deploy active flags without independent QA, explicit owner release approval and that runbook's clean preflight. Stop/drain the old worker before switching scopes; keep one replica, no mixed canary/all deployments, retain lease/fence and monitor resources. See the general-processing release gates in the runbook.
 
 ## Not yet allowed
 

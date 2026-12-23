@@ -62,6 +62,9 @@ export function assertQueueDatabaseAllowed(
     assertProductionAuthorized(env);
     return 'production';
   }
+  if (env.WORKER_PROCESSING_SCOPE === 'all' || (env.WORKER_GENERAL_PROCESSING_CONFIRM ?? '') !== '') {
+    throw new Error('Refusing general processing: production database mode is required');
+  }
   if (mode === 'remote-staging') {
     assertRemoteStagingDatabase(url, env, targets);
     return 'remote-staging';

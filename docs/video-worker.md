@@ -12,7 +12,7 @@ Entrypoint: `src/worker.ts`, после сборки `dist/worker.js`.
 
 `WorkerModule.forQueue()` открывает отдельный `QueueDatabase`. В режиме `local` это те же проверки, что у integration tests. Режим `remote-staging` в `forQueue` отказывается стартовать: staging требует pipeline. Обычный `startWorker()` без флагов pipeline передаёт `processor: null` и jobs не захватывает. Выключенная очередь не открывает соединение, даже если в окружении лежит удалённый URL.
 
-`WorkerModule.forPipeline()` подключает `VideoProcessor` только после разрешённой очереди, `WORKER_PIPELINE=on`, `WORKER_PIPELINE_CONFIRM=pacificvido-pipeline` и bucket этого режима. Local и staging используют `pacificvido-dev-videos`. Production canary использует `pacificvido-prod-videos` и дополнительно требует release token. Локальный режим требует `NODE_ENV`, отличный от `production`. Удалённый staging требует свой режим и свои подтверждения и может работать при `NODE_ENV=production` образа. Модуль не импортирует `AppModule`.
+`WorkerModule.forPipeline()` подключает `VideoProcessor` только после разрешённой очереди, `WORKER_PIPELINE=on`, `WORKER_PIPELINE_CONFIRM=pacificvido-pipeline` и bucket этого режима. Local и staging используют `pacificvido-dev-videos`. Production canary или явный general scope использует `pacificvido-prod-videos` и дополнительно требует release token. Локальный режим требует `NODE_ENV`, отличный от `production`. Удалённый staging требует свой режим и свои подтверждения и может работать при `NODE_ENV=production` образа. Модуль не импортирует `AppModule`.
 
 `PROCESSING_QUEUE_ENABLED` равен `false`. Без включённого pipeline mode `processingReady` остаётся `false`. С включённым mode он становится `true` только вместе с инфраструктурой, `SELECT 1` и `HeadBucket` на bucket этого режима. Выключенный production не сообщает готовность обрабатывать jobs.
 
@@ -89,7 +89,7 @@ node dist/worker.js
 | `WORKER_ORPHAN_SWEEP` | `off`. `on` только вместе со следующим флагом и development pipeline |
 | `WORKER_ORPHAN_SWEEP_CONFIRM` | пусто. Для удаления нужно `pacificvido-orphan-sweep` |
 | `WORKER_ORPHAN_GRACE_SECONDS` | 7200, целое от 60 до 86 400 |
-| `WORKER_PRODUCTION_PROCESSING` | `off`. Значение `on` само по себе отказ. Нужен release token и canary из [production-video-rollout.md](production-video-rollout.md) |
+| `WORKER_PRODUCTION_PROCESSING` | `off`. Значение `on` само по себе отказ. Нужен release token и явно выбранный scope из [production-video-rollout.md](production-video-rollout.md) |
 
 Lease, heartbeat, backoff и интервал опроса исполняются очередью и остаются preliminary. В Accepted они не переведены.
 
@@ -347,7 +347,7 @@ Job становится `CANCELLED`, `finished_at` задаётся, lease и `
 
 Production pipeline не включается снятием development guards и не включается одним `NODE_ENV=production`. `PRODUCTION_PROCESSING_RELEASED` в исходниках остаётся `false`. Рабочий gate — `WORKER_PRODUCTION_RELEASE`, и обычный deploy его не задаёт. Полный набор флагов без этого token по-прежнему завершает старт до подключения к PostgreSQL. Инфраструктурный процесс с `NODE_ENV=production` и выключенным pipeline может слушать `/live`. Canary, preflight и аварийная остановка — в [production-video-rollout.md](production-video-rollout.md). Первая production-обработка не выполнялась.
 
-`GET /live` — liveness, HTTP 200. `GET /ready` по-прежнему 503, пока `processingReady` ложен, то есть в инфраструктурном режиме всегда. Первый deployment healthcheck должен смотреть на `/live`, не на `/ready`. После включения локального или staging pipeline `/ready` становится 200 только вместе с FFmpeg, каталогом, свободным местом, `SELECT 1` и `HeadBucket` на bucket этого режима: `pacificvido-dev-videos` либо, для разрешённого production canary, `pacificvido-prod-videos`. Выключенная обработка не сообщает `processingReady`. Тело ответа по-прежнему только два флага. `/api/health` API не менялся.
+`GET /live` — liveness, HTTP 200. `GET /ready` по-прежнему 503, пока `processingReady` ложен, то есть в инфраструктурном режиме всегда. Первый deployment healthcheck должен смотреть на `/live`, не на `/ready`. После включения локального или staging pipeline `/ready` становится 200 только вместе с FFmpeg, каталогом, свободным местом, `SELECT 1` и `HeadBucket` на bucket этого режима: `pacificvido-dev-videos` либо, для разрешённого production canary или general scope, `pacificvido-prod-videos`. Выключенная обработка не сообщает `processingReady`. Тело ответа по-прежнему только два флага. `/api/health` API не менялся.
 
 Пошаговый запуск — в [railway-video-worker-deployment.md](railway-video-worker-deployment.md). `railway.json` API не менялся.
 
@@ -447,3 +447,10 @@ node dist/worker-shutdown-check.js
 | Потеря lease | passed, 28.17s |
 | Ошибка загрузки производного | passed, 32.54s |
 | Откат финальной транзакции | passed, 32.74s |
+
+
+## PV-VIDEO-008.10 — явный general scope (подготовка к review)
+
+Production по-прежнему требует все release/queue/pipeline/DB/Railway/R2 проверки. Scope `canary` ограничен UUID пользователя и видео и/или job (оба указаны — должны совпасть оба). `WORKER_PROCESSING_SCOPE=all` требует точного `WORKER_GENERAL_PROCESSING_CONFIRM=pacificvido-general-processing` и пустых/отсутствующих WORKER_CANARY_USER_ID, WORKER_CANARY_VIDEO_ID, WORKER_CANARY_JOB_ID. Не устанавливать до независимого QA и отдельного согласования release. Queue/pipeline off не подключают очередь.
+
+В runtime есть три явных состояния: isolated (local/staging), canary, all. Production не использует isolated и не допускает отсутствующего scope. В all существующие claim/recovery SQL работают без фильтра пользователя; порядок, lease, heartbeat, fence, concurrency=1, обработка оригинала и проверка производных не меняются. В canary scope проверяется также при прямых вызовах guard, heartbeat, apply/recovery/publication. Preflight читает только агрегаты и при general scope разделяет due/future/unexpected pending jobs; RUNNING и unexpected являются stop criteria. `/live` не означает processing-ready, `/ready` требует валидного scope и доступных зависимостей. API upload gates, права, bucket privacy, original retention/quota и политика очистки не изменены. Runbook: [production-video-rollout.md](production-video-rollout.md). Production activation BLOCKED; не считать code review успешным E2E.

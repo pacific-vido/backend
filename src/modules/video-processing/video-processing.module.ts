@@ -31,9 +31,9 @@ import { VideoImagesService } from './pipeline/video-images.service.js';
 import { VideoProcessor } from './pipeline/video-processor.service.js';
 import { VideoTranscoderService } from './pipeline/video-transcoder.service.js';
 import {
-  PROCESSING_CANARY_SCOPE,
-  PROCESSING_SCOPE_REQUIRED,
-  type ProcessingCanaryScope,
+  PROCESSING_SCOPE,
+  ISOLATED_PROCESSING_SCOPE,
+  type ProcessingScope,
 } from './queue/processing-canary.js';
 import { ProcessingClaimService } from './queue/processing-claim.service.js';
 import { ProcessingLeaseService } from './queue/processing-lease.service.js';
@@ -89,13 +89,13 @@ export class WorkerModule {
     }
     assertQueueDatabaseAllowed(options.databaseUrl, options.env);
     assertClaimProcessor(options.processor);
-    return this.build(options, null, null);
+    return this.build(options, null, ISOLATED_PROCESSING_SCOPE);
   }
 
   static forPipeline(options: PipelineModuleOptions): DynamicModule {
     const mode = readWorkerDatabaseMode(options.env);
     assertQueueDatabaseAllowed(options.databaseUrl, options.env);
-    let scope: ProcessingCanaryScope | null = null;
+    let scope: ProcessingScope = ISOLATED_PROCESSING_SCOPE;
     if (mode === 'production') {
       scope = assertProductionAuthorized(options.env);
       if (options.r2.R2_BUCKET !== PROD_VIDEO_BUCKET) {
@@ -120,7 +120,7 @@ export class WorkerModule {
   private static build(
     queue: QueueModuleOptions | null,
     r2: R2Environment | null = null,
-    scope: ProcessingCanaryScope | null = null,
+    scope: ProcessingScope | null = null,
   ): DynamicModule {
     const providers: Provider[] = [
       WorkerSettings,
@@ -183,13 +183,8 @@ export class WorkerModule {
       );
     }
     if (queue !== null) {
-      providers.push(...databaseProviders(queue.databaseUrl));
-    }
-    if (scope !== null) {
-      providers.push(
-        { provide: PROCESSING_CANARY_SCOPE, useValue: scope },
-        { provide: PROCESSING_SCOPE_REQUIRED, useValue: true },
-      );
+      if (scope === null) throw new Error('Refusing processing queue: scope is missing');
+      providers.push(...databaseProviders(queue.databaseUrl), { provide: PROCESSING_SCOPE, useValue: scope });
     }
     return {
       module: WorkerModule,

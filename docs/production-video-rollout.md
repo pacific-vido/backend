@@ -1,18 +1,18 @@
 # Production video rollout
 
-PV-VIDEO-008.7 prepares a controlled production path. It does not activate it.
+PV-VIDEO-008.7 prepared a controlled production path. PV-VIDEO-008.10 (Issue #6) extends code preparation to an explicit general queue scope. Neither task authorizes activation. Live production state was not queried in 008.10.
 
 The owner decided not to keep a separate permanent staging platform. Local development and automatic tests stay on local PostgreSQL and `pacificvido-dev-videos`. The first real processing run, when the owner chooses to make it, uses the existing production API, the existing production PostgreSQL, the existing Railway service `video-worker-dev`, and the private bucket `pacificvido-prod-videos`. Remote-staging guards remain in the code. Their allowlist is still empty, and this stage does not create a staging database.
 
 Three statuses stay separate:
 
-| Status | Value after this stage |
+| Status | Status of PV-VIDEO-008.10 |
 | --- | --- |
-| Code preparation | Completed only after the local regression in this stage passes |
-| Production processing | NOT ACTIVATED |
-| Production end-to-end verification | NOT VERIFIED |
+| Code preparation | Code review and isolated verification required |
+| General production processing | NOT ACTIVATED BY THIS TASK |
+| General production end-to-end verification | NOT VERIFIED |
 
-No production PostgreSQL statement, production R2 call, Railway change, deploy, commit, or push was made while preparing this path. The image already running on Railway does not contain this code until the owner deploys it.
+No production PostgreSQL statement, production R2 call, Railway change or deployment is authorized by 008.10. Merge may trigger autodeploy: separate owner approval is mandatory. An infrastructure-only deployment must remain off.
 
 ## Architecture
 
@@ -24,7 +24,7 @@ The worker still ignores `backend/.env` (`ignoreEnvFile: true`) and never falls 
 | --- | --- | --- | --- |
 | `local` | localhost, name contains `test`, not `prod`, different from `DATABASE_URL` | `pacificvido-dev-videos` | queue and pipeline confirms; `NODE_ENV=production` is refused |
 | `remote-staging` | private `*.railway.internal:5432`, declared host/port/name, and an entry in `AGREED_STAGING_DATABASE_TARGETS` (still empty) | `pacificvido-dev-videos` | staging confirms plus the queue and pipeline confirms |
-| `production` | private `*.railway.internal:5432`, declared host/port/name, Railway environment `production`, matching project id and worker service name | `pacificvido-prod-videos` | release token, production confirm, queue, pipeline, and a non-empty canary scope |
+| `production` | private `*.railway.internal:5432`, declared host/port/name, Railway environment `production`, matching project id and worker service name | `pacificvido-prod-videos` | release token, production confirm, queue, pipeline, and an explicit canary or separately confirmed all scope |
 
 A development bucket is refused in production mode. A production bucket is refused in local and staging modes. Automatic tests do not receive production credentials.
 
@@ -58,10 +58,10 @@ Production processing starts only when all of these are true together:
 - `RAILWAY_ENVIRONMENT_NAME` and `WORKER_PRODUCTION_RAILWAY_ENVIRONMENT` are both `production`
 - `RAILWAY_PROJECT_ID` matches `WORKER_PRODUCTION_RAILWAY_PROJECT_ID`
 - `RAILWAY_SERVICE_NAME` matches `WORKER_PRODUCTION_RAILWAY_SERVICE`
-- `WORKER_PROCESSING_SCOPE=canary` with a user id and a video id or job id
+- explicit `WORKER_PROCESSING_SCOPE=canary` with a user id and a video id or job id, OR `WORKER_PROCESSING_SCOPE=all` with its additional confirmation and no canary IDs
 - `WORKER_ORPHAN_SWEEP=off`
 
-`WORKER_PROCESSING_SCOPE=all` is recognized and refused. There is no token that turns general processing on in this release.
+`WORKER_PROCESSING_SCOPE=all` also requires `WORKER_GENERAL_PROCESSING_CONFIRM=pacificvido-general-processing`. Any populated worker canary UUID (including whitespace) is incompatible with all. Missing/invalid scope and partial confirmations fail closed. Neither mode grants API upload permissions.
 
 ## Production database target
 
@@ -73,9 +73,9 @@ Confirm the target in the Railway dashboard, without copying the password into g
 2. Read the private hostname, port, and database name from the service's private networking variables. The host must end with `.railway.internal` and the port must be `5432`.
 3. On the worker service, read `RAILWAY_ENVIRONMENT_NAME`, `RAILWAY_PROJECT_ID`, and `RAILWAY_SERVICE_NAME`. Environment name must be `production`.
 4. Set the declared variables to those values. The worker compares them with `WORKER_DATABASE_URL` and refuses a mismatch before connecting.
-5. Run the read-only preflight below. It prints the host, port, database name, and Railway identifiers. It does not print `DATABASE_URL`, passwords, emails, or tokens. PostgreSQL reads run in one `READ ONLY` transaction, so the database rejects a write if one is attempted. It also checks that the applied migrations match the three migrations in this repository, that no migration is failed, and that the upload and processing tables, triggers, and constraints exist.
+5. Run the read-only preflight below. It prints sanitized match/mismatch classes, scope and counts, not raw target identifiers. It does not print `DATABASE_URL`, passwords, emails, or tokens. PostgreSQL reads run in one `READ ONLY` transaction, so the database rejects a write if one is attempted. It also checks that the applied migrations match the three migrations in this repository, that no migration is failed, and that the upload and processing tables, triggers, and constraints exist.
 
-One hostname is not identity. The preflight still has to show the Railway project id, the worker service name, and a healthy schema. Leave `DATABASE_URL` unset on the worker. If it is set and names a different database than `WORKER_DATABASE_URL`, production mode refuses to start.
+One hostname is not identity. The preflight still has to confirm the declared Railway project/service identity matches and the schema is healthy. Leave `DATABASE_URL` unset on the worker. If it is set and names a different database than `WORKER_DATABASE_URL`, production mode refuses to start.
 
 A separate PostgreSQL role for the worker is recommended and was not created. Review it before the first canary, then create it by hand if you want it. The worker needs to read and update processing jobs and videos, insert derivative `video_files`, and lock the owner row. It does not need permission to drop tables, alter schema, or manage roles. The API keeps its current role. Do not change production grants as part of reading this document.
 
@@ -129,7 +129,11 @@ Connecting R2 does not start production reconciliation. The sweeper runs in prod
 
 `WORKER_PROCESSING_SCOPE=canary` requires `WORKER_CANARY_USER_ID` and at least one of `WORKER_CANARY_VIDEO_ID` and `WORKER_CANARY_JOB_ID`. If both ids are set, the job must match both. The filter is inside the `SELECT` that runs before the `UPDATE` which increments `attempts` and `fence`. An empty scope claims nothing, and a production queue without a scope refuses to start before connecting.
 
-In canary mode the worker does not claim, recover, cancel, or change attempts or fence on any other job. It does not run a global recovery. `WORKER_ORPHAN_SWEEP=on` is refused for the production bucket and for production mode, including during canary. No `DeleteObject` runs. A late `PutObject` from an old attempt cannot be deleted by this rollout because the sweeper is not running. Objects of the active attempt are not deleted.
+In canary mode the worker does not claim, recover, cancel, or change attempts or fence on any other job. It does not run a global recovery. `WORKER_ORPHAN_SWEEP=on` is refused for the production bucket and for production mode, including during canary. No deferred/global orphan-sweep `DeleteObject` runs. The existing narrow per-attempt cleanup of confirmed unregistered derivatives is unchanged; it is not an authorization for a new deletion policy. A late `PutObject` from an old attempt is not automatically reconciled by this rollout. Originals and published derivatives remain protected.
+
+### Worker general scope (code preparation only)
+
+The runtime represents `all` separately from `canary` and the isolated local/staging path. No null/absent scope becomes general. The existing poll loop processes due, non-permanent PENDING jobs with attempts left, ordered by run_after and id, one at a time. SKIP LOCKED, lease, heartbeat, fencing, expiry recovery, owner/video/source validation and fenced publication are unchanged. Claim/recovery and direct job guard/lease/publication respect the selected scope. General mode does not create jobs, bypass upload completion, alter ownership, grant access, change quotas or introduce deletion. Future scheduled retry jobs are not claimed early.
 
 ## Railway variables
 
@@ -201,7 +205,24 @@ Command, from the worker image after this code is deployed:
 node dist/production-video-preflight.js
 ```
 
-Exit 0 prints `preflight=ok`. Any critical mismatch exits 1. The script only reads. PostgreSQL work stays inside a `READ ONLY` transaction. It does not migrate, insert, update, delete, create an object, or scan the bucket. A failed check must be fixed before the canary. Existing `RUNNING` jobs, unexpected `PENDING` jobs, or active upload sessions outside the canary user are critical.
+Exit 0 prints `preflight=ok`. Any critical mismatch exits 1. The script only reads. PostgreSQL work stays inside a `READ ONLY` transaction. It does not migrate, insert, update, delete, create an object, or scan the bucket. A failed check must be fixed before the canary. Existing RUNNING jobs are a stop condition before switching scope, even if their lease has expired. In canary mode, PENDING jobs outside the complete owner/video/job filter are critical. In general mode the preflight reports due and future expected PENDING counts separately and stops on unexpected pending metadata (attempts/permanent, video state, deleted/blocked/disabled owner, source identity/bucket/size/key). These DB-only counts are not proof that R2 object data is valid; the processor still validates each original and derivative. Active upload sessions are still checked independently of worker scope. With API uploads off, active uploads stop a general rollout; if a separately authorized API canary remains on, reflect its validated mode/UUID in the preflight environment without changing the API flags. Unknown scope or partial active worker flags stop preflight.
+
+Synthetic preflight excerpt (not an actual production run):
+
+```text
+processing-scope=all
+processing-authorized=false
+queue=off
+pipeline=off
+jobs-running=0
+jobs-pending=3
+jobs-pending-due=2
+jobs-pending-future=1
+jobs-pending-unexpected=0
+preflight=ok
+```
+
+An unexpected pending count or any running count above zero makes exit code 1. An idle preflight may be OK when authorization is false; that does not authorize activation.
 
 ### 3. Canary processing
 
@@ -227,6 +248,7 @@ WORKER_QUEUE_CONFIRM=pacificvido-queue
 WORKER_PIPELINE=on
 WORKER_PIPELINE_CONFIRM=pacificvido-pipeline
 WORKER_PROCESSING_SCOPE=canary
+WORKER_GENERAL_PROCESSING_CONFIRM=
 WORKER_CANARY_USER_ID=<same test user uuid>
 WORKER_CANARY_VIDEO_ID=<canary video uuid>
 WORKER_CANARY_JOB_ID=<canary job uuid>
@@ -235,7 +257,22 @@ WORKER_ORPHAN_SWEEP=off
 
 `GET /ready` may become 200 only when PostgreSQL, R2, FFmpeg, FFprobe, the temp disk, and this configuration all answer. Until then it stays 503 and `processingReady` is false. Do not point the Railway healthcheck at `/ready` during this rollout. `/live` stays the healthcheck. `/api/health` on the API is unchanged.
 
-### 4. Emergency stop
+### 4. General processing — later, separately approved
+
+Do not execute during Development or QA. First satisfy the release gates below, obtain explicit owner approval of merge/deploy, verify the deployed revision, and separately authorize read-only preflight and activation. Pause the old worker and wait for it to drain. Ensure there is exactly one worker replica, no old canary process still running, and no unexplained RUNNING jobs. Do not reset leases, attempts, jobs or fences manually. If a stopped worker leaves an expired RUNNING job, record it and use a separately approved scoped canary recovery before a clean transition; stop for any unexpired lease or uncertain publication.
+
+Prepare with queue/pipeline/production processing off and release unset. In the worker only, replace the scope portion of block 3 with:
+```text
+WORKER_PROCESSING_SCOPE=all
+WORKER_GENERAL_PROCESSING_CONFIRM=pacificvido-general-processing
+WORKER_CANARY_USER_ID=
+WORKER_CANARY_VIDEO_ID=
+WORKER_CANARY_JOB_ID=
+WORKER_ORPHAN_SWEEP=off
+```
+All block 3 production confirmations, private target and R2 identity checks remain mandatory for activation. Run authorized read-only preflight with the intended scope while off, review expected backlog and capacity. Do not enable `VIDEO_UPLOADS=enabled` or change API upload/sweeper flags as part of worker activation. Once separately approved, set the complete activation flags together and start only the intended worker. Old images deliberately reject all; never compensate by setting NODE_ENV=development or dropping guards. If any version/flag/lease ambiguity remains, stop. Observe the first jobs one at a time and monitor queue age, attempts/failures, READY plus all three derivatives, original retention, CPU, RSS/RAM, free temp disk and logs. Stop on unexpected state changes, wrong bucket/object metadata, repeated retries, lease loss, stalled progress, readiness failure, resource pressure or unexplained concurrent workers. No production load test.
+
+### 5. Emergency stop
 
 API:
 
@@ -253,9 +290,9 @@ WORKER_PRODUCTION_PROCESSING=off
 WORKER_ORPHAN_SWEEP=off
 ```
 
-Unset `WORKER_PRODUCTION_RELEASE` as well. With this set, the worker listens and does not open the queue. Validated locally: queue startup is `off`, the pipeline is `off`, and the orphan sweeper is disabled.
+Unset `WORKER_PRODUCTION_RELEASE` and `WORKER_GENERAL_PROCESSING_CONFIRM`, and clear worker scope/canary IDs as well. With this set, the worker listens and does not open the queue. Validated locally: queue startup is `off`, the pipeline is `off`, and the orphan sweeper is disabled.
 
-Railway applies variable changes by redeploying. That is not an instant stop. To stop processing immediately, stop or pause the `video-worker-dev` service in Railway. Leave the backend API running. An in-flight encode is aborted on `SIGTERM` within the 30 second shutdown timeout, which is under the 60 second drain. A publication that was not committed does not publish on a stale fence or an expired lease. The job stays `RUNNING` until the lease expires and is recovered only if a canary worker starts again for that same job. `ORIGINAL` is not deleted. Finished `VideoFile` rows are not deleted. Original quota is not released.
+Railway applies variable changes by redeploying. That is not an instant stop. To stop processing immediately, stop or pause the `video-worker-dev` service in Railway. Leave the backend API running. An in-flight encode is aborted on `SIGTERM` within the 30 second shutdown timeout, which is under the 60 second drain. A publication that was not committed does not publish on a stale fence or an expired lease. The job stays `RUNNING` until the lease expires and is recovered only within the subsequently authorized scope: the same targeted job in canary, or all expired eligible jobs in general after separate approval. `ORIGINAL` is not deleted. Finished `VideoFile` rows are not deleted. Original quota is not released.
 
 ## First production smoke test
 
@@ -295,24 +332,26 @@ Do not run this until the preflight exits 0. Do not use a real user's personal v
 
 ### D. After the test
 
-Set API uploads back to `off` and the worker queue, pipeline, production processing, and orphan sweep back to `off`. Unset the release token. Do not switch the worker to `WORKER_PROCESSING_SCOPE=all`.
+Set API uploads back to `off` and the worker queue, pipeline, production processing, and orphan sweep back to `off`. Unset the release token. Do not switch the worker to all as part of the canary smoke test.
 
 Keep the test video private for a later Playback API check. Do not delete it with SQL. Do not bulk-delete the production bucket. When a delete API exists, delete that video through it. Physical removal of soft-deleted videos after 30 days is not implemented.
 
 ## Rollback
 
-Stopping the worker and closing uploads stops new work. It does not undo a committed `READY` video or remove R2 objects. There is no global orphan deletion in this rollout. A `CANCELLED` job can still leave `Video.processingStatus=PROCESSING`. `ABORT_OBJECT_REMAINS` can leave `ORIGINAL` and `FAILED` with no processing job. There is no Retry Processing API, so do not invent a new job for an old `FAILED` video by hand.
+Stop/pause the worker first; a variable update is not immediate. Set the safe/off flags and unset confirms. To return to canary, keep processing off while replacing all with the exact canary IDs, remove the general confirmation, account for any outstanding leases, then perform separately authorized preflight and scoped activation. Never run both worker scopes concurrently during a rollout. Closing uploads independently stops new uploads. It does not undo a committed `READY` video or remove R2 objects. There is no global orphan deletion in this rollout. A `CANCELLED` job can still leave `Video.processingStatus=PROCESSING`. `ABORT_OBJECT_REMAINS` can leave `ORIGINAL` and `FAILED` with no processing job. There is no Retry Processing API, so do not invent a new job for an old `FAILED` video by hand.
 
 ## Monitoring
 
-Watch `/live` (200 while the process is up), `/ready` (`processingReady` only in an authorized canary with live dependencies), Railway CPU, RAM, disk, and the worker log. Disk is checked per job. Do not treat one free-space reading as a standing guarantee.
+Watch `/live` (200 while the process is up), `/ready` (`processingReady` only in an authorized canary or general scope with live dependencies), Railway CPU, RAM, disk, and the worker log. Disk is checked per job. Do not treat one free-space reading as a standing guarantee.
 
 ## Before a general production release
 
 All of the following are still open. None of them is done by this stage:
 
-- The first canary has not been run. Production processing is not verified.
-- `WORKER_PROCESSING_SCOPE=all` is refused on purpose.
+- First scoped production canary evidence must be reviewed; its live status was not checked by this task.
+- Independent QA of the final 008.9 and 008.10 revisions, real isolated development R2 multi-job pipeline evidence, and known lifecycle/security gaps adjudicated by the owner.
+- Production backup/restore evidence or a new explicit owner risk decision for general processing. Prior canary-only risk approval does not authorize general release.
+- General processing is implemented behind an additional confirmation, not activated or production-verified by this task. Owner-approved merge, deployment, fresh read-only preflight and separate activation are required.
 - `VIDEO_UPLOADS=enabled` is not the default and was not turned on.
 - Retry Processing API does not exist.
 - A `CANCELLED` job may leave the video in `PROCESSING`.

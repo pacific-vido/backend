@@ -15,17 +15,21 @@ import {
 } from './modules/video-processing/pipeline/production-preflight.js';
 import {
   productionProcessingReleased,
+  productionProcessingRequested,
+  evaluateProductionProcessing,
+  productionScopeFact,
   productionRailwayMatches,
   productionStorageReady,
   productionTargetClass,
 } from './modules/video-processing/pipeline/production-processing.config.js';
-import { readCanaryScope } from './modules/video-processing/queue/processing-canary.js';
+import { canarySqlFlags, readCanaryScope } from './modules/video-processing/queue/processing-canary.js';
 import type { Prisma } from './generated/prisma/client.js';
 import { QueueDatabase } from './modules/video-processing/queue/queue-database.js';
 import {
   DEFAULT_HEARTBEAT_SECONDS,
   DEFAULT_LEASE_SECONDS,
   WORKER_CONCURRENCY,
+  MAX_INPUT_BYTES,
 } from './modules/video-processing/worker.constants.js';
 import { resolveVideoUploads } from './modules/videos/upload-access.js';
 
@@ -94,10 +98,12 @@ function baseFacts(env: NodeJS.ProcessEnv): PreflightFacts {
     r2Complete: productionStorageReady(env),
     r2Head: 'skipped',
     release: productionProcessingReleased(env) ? 'open' : 'closed',
-    queue: env.WORKER_PROCESSING_QUEUE === 'on' ? 'on' : 'off',
-    pipeline: env.WORKER_PIPELINE === 'on' ? 'on' : 'off',
-    orphan: env.WORKER_ORPHAN_SWEEP === 'on' ? 'on' : 'off',
-    canary: canaryFact(env),
+    queue: flagFact(env.WORKER_PROCESSING_QUEUE),
+    pipeline: flagFact(env.WORKER_PIPELINE),
+    orphan: flagFact(env.WORKER_ORPHAN_SWEEP),
+    scope: scopeFact(env),
+    authorized: evaluateProductionProcessing(env).authorized,
+    processingRequested: productionProcessingRequested(env),
     uploads: uploads.mode,
     ffmpeg: false,
     ffprobe: false,
@@ -109,16 +115,17 @@ function baseFacts(env: NodeJS.ProcessEnv): PreflightFacts {
   };
 }
 
-function canaryFact(env: NodeJS.ProcessEnv): PreflightFacts['canary'] {
-  if (env.WORKER_PROCESSING_SCOPE === 'all') {
-    return 'refused';
-  }
-  try {
-    readCanaryScope(env);
-    return 'ready';
-  } catch {
-    return 'empty';
-  }
+function flagFact(value: string | undefined): 'on' | 'off' | 'invalid' {
+  if (value === undefined || value === '' || value === 'off') return 'off';
+  return value === 'on' ? 'on' : 'invalid';
+}
+
+function scopeFact(env: NodeJS.ProcessEnv): PreflightFacts['scope'] {
+  if ((env.WORKER_PROCESSING_SCOPE ?? '') === '' &&
+      (env.WORKER_GENERAL_PROCESSING_CONFIRM ?? '') === '' &&
+      [env.WORKER_CANARY_USER_ID, env.WORKER_CANARY_VIDEO_ID, env.WORKER_CANARY_JOB_ID]
+        .every((value) => value === undefined || value === '')) return 'unset';
+  return productionScopeFact(env);
 }
 
 function bucketFact(value: string | undefined): PreflightFacts['bucket'] {
@@ -230,6 +237,30 @@ async function readPostgres(
     FROM video_upload_sessions
     WHERE status IN ('INITIALIZING', 'OPEN', 'COMPLETING', 'ABORTING')
   `;
+  // Count the same scheduler eligibility plus the metadata conditions required
+  // by the pipeline. Due/future counts are disjoint; invalid pending work stops rollout.
+  const pending = await db.$queryRaw<Array<{ due: number; future: number; unexpected: number }>>`
+    WITH pending AS (
+      SELECT job.run_after,
+        (job.attempts < job.max_attempts AND NOT job.permanent
+          AND video.processing_status = 'PROCESSING'::video_processing_status
+          AND video.deleted_at IS NULL AND video.moderation_status <> 'PLAYBACK_BLOCKED'::video_moderation_status
+          AND owner.disabled_at IS NULL AND source.id IS NOT NULL
+          AND source.video_id = job.video_id AND source.kind = 'ORIGINAL'::video_file_kind
+          AND source.bucket = ${PROD_VIDEO_BUCKET} AND source.byte_size > 0
+          AND source.byte_size <= ${MAX_INPUT_BYTES} AND source.storage_key <> ''
+          AND strpos(source.storage_key, '..') = 0 AND strpos(source.storage_key, '://') = 0) AS eligible
+      FROM video_processing_jobs AS job
+      JOIN videos AS video ON video.id = job.video_id
+      JOIN users AS owner ON owner.id = video.owner_id
+      LEFT JOIN video_files AS source ON source.id = job.source_file_id
+      WHERE job.status = 'PENDING'::video_processing_job_status
+    )
+    SELECT COUNT(*) FILTER (WHERE eligible IS TRUE AND run_after <= statement_timestamp())::int AS due,
+           COUNT(*) FILTER (WHERE eligible IS TRUE AND run_after > statement_timestamp())::int AS future,
+           COUNT(*) FILTER (WHERE eligible IS NOT TRUE)::int AS unexpected
+    FROM pending
+  `;
   const pendingOutside = await pendingOutsideCanary(db, env);
   const uploadsOutside = await uploadsOutsideCanary(db, env);
   const triggerNames = new Set(triggers.map((row) => row.tgname));
@@ -250,6 +281,9 @@ async function readPostgres(
     runningJobs: numberValue(jobs.find((row) => row.status === 'RUNNING')?.count),
     pendingJobs: numberValue(jobs.find((row) => row.status === 'PENDING')?.count),
     pendingOutsideCanary: pendingOutside,
+    pendingDue: numberValue(pending[0]?.due),
+    pendingFuture: numberValue(pending[0]?.future),
+    pendingUnexpected: numberValue(pending[0]?.unexpected),
     activeUploadsOutsideCanary: uploadsOutside,
   };
 }
@@ -258,15 +292,18 @@ async function pendingOutsideCanary(
   db: PreflightQuery,
   env: NodeJS.ProcessEnv,
 ): Promise<number | null> {
-  const jobId = env.WORKER_CANARY_JOB_ID;
-  if (typeof jobId !== 'string' || jobId.length === 0) {
-    return null;
-  }
+  if (scopeFact(env) !== 'canary') return null;
+  const flags = canarySqlFlags(readCanaryScope(env));
   const rows = await db.$queryRaw<Array<{ count: number | bigint }>>`
     SELECT COUNT(*)::int AS count
-    FROM video_processing_jobs
-    WHERE status = 'PENDING'::video_processing_job_status
-      AND id <> CAST(${jobId} AS uuid)
+    FROM video_processing_jobs AS job
+    JOIN videos AS video ON video.id = job.video_id
+    WHERE job.status = 'PENDING'::video_processing_job_status
+      AND NOT (
+        video.owner_id = CAST(${flags.userId} AS uuid)
+        AND (CAST(${flags.hasVideo} AS integer) = 0 OR job.video_id = CAST(${flags.videoId} AS uuid))
+        AND (CAST(${flags.hasJob} AS integer) = 0 OR job.id = CAST(${flags.jobId} AS uuid))
+      )
   `;
   return numberValue(rows[0]?.count);
 }
@@ -275,8 +312,10 @@ async function uploadsOutsideCanary(
   db: PreflightQuery,
   env: NodeJS.ProcessEnv,
 ): Promise<number | null> {
-  const userId = env.VIDEO_UPLOAD_CANARY_USER_ID ?? env.WORKER_CANARY_USER_ID;
-  if (typeof userId !== 'string' || userId.length === 0) {
+  const uploads = resolveVideoUploads(env);
+  const userId = uploads.mode === 'canary' ? uploads.userId :
+    scopeFact(env) === 'canary' ? (env.VIDEO_UPLOAD_CANARY_USER_ID ?? readCanaryScope(env).userId) : undefined;
+  if (typeof userId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(userId)) {
     return null;
   }
   const rows = await db.$queryRaw<Array<{ count: number | bigint }>>`
@@ -338,6 +377,9 @@ function disconnected(): PreflightPostgresFacts {
     runningJobs: 0,
     pendingJobs: 0,
     pendingOutsideCanary: null,
+    pendingDue: 0,
+    pendingFuture: 0,
+    pendingUnexpected: 0,
     activeUploadsOutsideCanary: null,
   };
 }
@@ -370,10 +412,8 @@ function flag(value: unknown): boolean {
 }
 
 function integerOr(value: string | undefined, fallback: number): number {
-  if (value === undefined || value === '' || !/^\d+$/.test(value)) {
-    return fallback;
-  }
-  return Number(value);
+  if (value === undefined || value === '') return fallback;
+  return /^\d+$/.test(value) ? Number(value) : -1;
 }
 
 function probeBinary(file: string | undefined): Promise<boolean> {

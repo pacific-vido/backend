@@ -1,5 +1,5 @@
 import { DEV_VIDEO_BUCKET, PROD_VIDEO_BUCKET } from '../../storage/storage.constants.js';
-import { readCanaryScope, type ProcessingCanaryScope } from '../queue/processing-canary.js';
+import { readProductionScope, type ProductionProcessingScope } from '../queue/processing-canary.js';
 import {
   DATABASE_MODE_PRODUCTION,
   parsePostgresIdentity,
@@ -38,7 +38,7 @@ export interface ProductionProcessingChecklist {
   workerDatabasePresent: boolean;
   productionConfirmed: boolean;
   railwayMatched: boolean;
-  canaryReady: boolean;
+  scope: 'canary' | 'all' | 'invalid';
   /** Runtime release token. Closed unless it matches PRODUCTION_RELEASE_CONFIRM. */
   released: boolean;
   /** Compile-time default. Stays false in this source tree. */
@@ -67,7 +67,7 @@ export function evaluateProductionProcessing(
       typeof env.WORKER_DATABASE_URL === 'string' && env.WORKER_DATABASE_URL.length > 0,
     productionConfirmed: env.WORKER_PRODUCTION_CONFIRM === PRODUCTION_CONFIRM_VALUE,
     railwayMatched: railwayIdentityMatches(env),
-    canaryReady: canaryReady(env),
+    scope: productionScopeFact(env),
     released: productionProcessingReleased(env),
     defaultClosed: PRODUCTION_PROCESSING_RELEASED,
     authorized: failure === null,
@@ -115,13 +115,13 @@ export function assertProductionProcessingUnavailable(env: NodeJS.ProcessEnv): v
   }
 }
 
-/** Throws the first static reason, or returns the canary scope. Does not connect. */
-export function assertProductionAuthorized(env: NodeJS.ProcessEnv): ProcessingCanaryScope {
+/** Throws the first static reason, or returns the explicit production scope. Does not connect. */
+export function assertProductionAuthorized(env: NodeJS.ProcessEnv): ProductionProcessingScope {
   const failure = productionAuthorizationFailure(env);
   if (failure !== null) {
     throw new Error(failure);
   }
-  return readCanaryScope(env);
+  return readProductionScope(env);
 }
 
 function productionAuthorizationFailure(env: NodeJS.ProcessEnv): string | null {
@@ -161,7 +161,7 @@ function productionAuthorizationFailure(env: NodeJS.ProcessEnv): string | null {
     return 'Refusing orphan sweep: production deletion is not released';
   }
   try {
-    readCanaryScope(env);
+    readProductionScope(env);
   } catch (error: unknown) {
     return error instanceof Error
       ? error.message
@@ -298,12 +298,11 @@ function railwayIdentityMatches(env: NodeJS.ProcessEnv): boolean {
   return true;
 }
 
-function canaryReady(env: NodeJS.ProcessEnv): boolean {
+export function productionScopeFact(env: NodeJS.ProcessEnv): ProductionProcessingChecklist['scope'] {
   try {
-    readCanaryScope(env);
-    return true;
+    return readProductionScope(env).mode;
   } catch {
-    return false;
+    return 'invalid';
   }
 }
 
