@@ -1,10 +1,10 @@
 # Videos API
 
-Реализация PV-VIDEO-007 от 2026-12-14. Нормативные правила остаются в [video-upload-storage.md](video-upload-storage.md). Этот файл описывает то, что отвечает текущий Nest API. Playback, retry, удаление видео, комнатный список и worker сюда не входят.
+Реализация PV-VIDEO-007 от 2026-12-14 и прямого playback PV-UI-002. Нормативные правила остаются в [video-upload-storage.md](video-upload-storage.md). Этот файл описывает то, что отвечает текущий Nest API. Retry, удаление видео, комнатный playback, комнатный список и worker сюда не входят.
 
 ## Маршруты
 
-Все маршруты требуют Bearer access token. Ответы несут `Cache-Control: no-store`.
+Маршруты библиотеки и загрузки требуют Bearer access token. Прямой playback допускает анонима только когда заголовок `Authorization` отсутствует. Ответы несут `Cache-Control: no-store`.
 
 | Метод и путь | Успех | Кто |
 | --- | --- | --- |
@@ -15,6 +15,7 @@
 | `POST /api/videos/:videoId/uploads/:sessionId/parts` | 200 | Владелец, сессия `OPEN` |
 | `POST /api/videos/:videoId/uploads/:sessionId/complete` | 200 | Владелец |
 | `POST /api/videos/:videoId/uploads/:sessionId/abort` | 200 | Владелец |
+| `POST /api/videos/:videoId/playback` | 200 | `canView` в прямом контексте и `READY` |
 
 `SUPER_ADMIN` и `MODERATOR` не обходят владение видео и членство в комнате. `VIEWER` получает 403 `FORBIDDEN`. Чужая комната и чужое видео — 404 `NOT_FOUND`. Заблокированный пользователь — 401.
 
@@ -58,6 +59,8 @@
 | `VIDEO_RATE_LIMITED` | `RATE_LIMITED` | 429 |
 | `STORAGE_NOT_CONFIGURED` | `STORAGE_NOT_CONFIGURED` | 503 |
 | результат R2 не подтверждён | `CONFLICT` | 503 |
+| playback до `READY` у владельца | `NOT_READY` | 409 |
+| хранилище playback недоступно или публикация неполная | `STORAGE_UNAVAILABLE` | 503 |
 
 Сырые ошибки Prisma и SDK, ключи, `uploadId` и подписанные URL в тело ошибки не входят.
 
@@ -82,6 +85,20 @@ Abort при объекте, который принадлежит этой се
 Если во время уже подтверждённого complete видео удалили или пользователя заблокировали, `ORIGINAL` регистрируется, сессия `COMPLETED`, job не создаётся. Удалённое видео остаётся `UPLOADING`.
 
 Sweeper в одном процессе обрабатывает зависший `INITIALIZING`, истёкший `OPEN`, зависшие `COMPLETING` и `ABORTING`. Пакет 10, параллельность 2, интервал 60 секунд, второй цикл не стартует поверх первого. Ошибка цикла не останавливает процесс. Блокировки базы не держатся во время R2. Истёкшая `OPEN` сессия снимает резерв только после подтверждённого abort multipart и повторного `HeadObject` без объекта. Поздний объект или неопределённый head оставляют сессию `OPEN`. Таймер не стартует при `NODE_ENV=test`, `UPLOAD_SWEEPER=off` или выключенном R2. Неизвестные объекты sweeper не удаляет.
+
+## Прямой playback
+
+`POST /api/videos/:videoId/playback` принимает пустое тело. Поле `roomId` и любой другой вход — 400. Идентификатор видео проверяется как UUID. Если `Authorization` передан и он неверный, просроченный или принадлежит заблокированному аккаунту, ответ 401: запрос не становится анонимным.
+
+Сервер читает текущие факты базы на каждую выдачу и на каждое обновление ссылки. Удалённое видео и `PLAYBACK_BLOCKED` отклоняются для всех, включая владельца, модератора и `SUPER_ADMIN`. Владелец неготового ролика получает 409 `NOT_READY`. Любой другой отказ — 404 `NOT_FOUND` без названия и без признака существования. Для `PRIVATE` `READY` сервер сам ищет комнату, где `roomGrant` истинен. Клиентский `roomId` для этого не используется. Готовые `PUBLIC` и `UNLISTED` открываются по прямой ссылке, в том числе анониму, если нет удаления и блока. `HIDDEN_FROM_FEED` прямую ссылку не закрывает.
+
+Успех: `{ renditionUrl, thumbnailUrl, posterUrl, expiresAt }`. Подписываются только текущие опубликованные `RENDITION`, `THUMBNAIL` и `POSTER` этого видео в bucket окружения, с согласованными `jobId` и номером попытки в ключе. Оригинал не подписывается. Срок не больше 300 секунд. Строка URL в PostgreSQL не пишется и в лог не попадает. Перед подписью API проверяет наличие объектов. Нет объекта, чужой bucket, неполный набор или ошибка хранилища — 503 без частичного ответа. Уже выданная ссылка может дожить до своего TTL; следующее обновление снова проверяет доступ.
+
+Временный process-local лимит VIDEO-020: 60 запросов за 5 минут на пользователя и 30 за 5 минут на непосредственный адрес анонима. Счётчик не читает `X-Forwarded-For`, не общий для нескольких экземпляров и сбрасывается при рестарте.
+
+Браузер читает объекты напрямую из приватного R2 по подписанному GET. Для `<video>` нужны CORS bucket: origin storefront, методы `GET` и `HEAD`, заголовок `Range`, ответ `Accept-Ranges` / `Content-Range`. Эта задача CORS, lifecycle и публичный доступ bucket не меняет. Комнатный маршрут `POST /api/rooms/:roomId/videos/:videoId/playback` не реализован.
+
+Проверка development bucket 2026-12-22: синтетические rendition/thumbnail/poster объекты прошли `HeadObject`, подписанный GET и `Range: bytes=0-15` с HTTP 206. Тот же GET с `Origin: http://localhost:3001` вернул 206 без `Access-Control-Allow-Origin`. Node Range этим подтверждён; браузерный playback с localhost без CORS bucket не подтверждён. Production bucket не вызывался.
 
 ## Проверки
 

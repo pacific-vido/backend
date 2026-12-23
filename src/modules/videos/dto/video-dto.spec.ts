@@ -5,6 +5,7 @@ import { CreateUploadDto } from './create-upload.dto.js';
 import { CreateVideoDto } from './create-video.dto.js';
 import { IssuePartsDto } from './issue-parts.dto.js';
 import { ListVideosQueryDto } from './list-videos-query.dto.js';
+import { PlaybackBodyDto, PlaybackQueryDto } from './playback.dto.js';
 
 const fingerprint = 'ab'.repeat(32);
 const pipe = createAppValidationPipe();
@@ -98,5 +99,19 @@ describe('video upload DTOs', () => {
       limit: 100,
       processingStatus: 'UPLOADING',
     });
+  });
+
+  it('accepts an empty playback body and rejects roomId', async () => {
+    await expect(transform(PlaybackBodyDto, {})).resolves.toEqual({});
+    await expect(
+      transform(PlaybackBodyDto, { roomId: '11111111-1111-4111-8111-111111111111' }),
+    ).rejects.toThrow();
+    const queryPipe = createAppValidationPipe();
+    await expect(
+      queryPipe.transform(
+        { roomId: '11111111-1111-4111-8111-111111111111' },
+        { type: 'query', metatype: PlaybackQueryDto },
+      ),
+    ).rejects.toThrow();
   });
 });

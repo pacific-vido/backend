@@ -5,6 +5,7 @@ import { AuthService } from './auth.service.js';
 import { ChangePasswordService } from './change-password.service.js';
 import { AuthSessionService } from './auth-session.service.js';
 import { JwtAuthGuard } from './guards/jwt-auth.guard.js';
+import { OptionalJwtAuthGuard } from './guards/optional-jwt-auth.guard.js';
 import { RefreshOriginGuard } from './guards/refresh-origin.guard.js';
 import { RolesGuard } from './guards/roles.guard.js';
 import { AuthRateLimitService } from './services/auth-rate-limit.service.js';
@@ -34,6 +35,7 @@ import { ResendRateLimitService } from './services/resend-rate-limit.service.js'
     RefreshSessionService,
     JwtAccessService,
     JwtAuthGuard,
+    OptionalJwtAuthGuard,
     RolesGuard,
     RefreshOriginGuard,
   ],
@@ -43,6 +45,7 @@ import { ResendRateLimitService } from './services/resend-rate-limit.service.js'
     JwtAccessService,
     RefreshSessionService,
     JwtAuthGuard,
+    OptionalJwtAuthGuard,
     RolesGuard,
   ],
 })

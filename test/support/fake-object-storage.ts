@@ -30,6 +30,9 @@ export class FakeObjectStorage {
   createCalls = 0;
   completeCalls = 0;
   abortCalls = 0;
+  presignGetCalls = 0;
+  signedKeys: string[] = [];
+  presignGetError: StorageError | null = null;
   private sequence = 0;
   private readonly uploads = new Map<string, OpenUpload>();
   beforeComplete: (() => Promise<void>) | null = null;
@@ -189,6 +192,22 @@ export class FakeObjectStorage {
     return { outcome: 'ABORTED' };
   }
 
+  async presignGetObject(input: {
+    storageKey: string;
+    expiresInSeconds?: number;
+  }): Promise<{ url: string; expiresInSeconds: number }> {
+    this.presignGetCalls += 1;
+    this.signedKeys.push(input.storageKey);
+    if (this.presignGetError) {
+      throw this.presignGetError;
+    }
+    const expiresInSeconds = input.expiresInSeconds ?? 300;
+    return {
+      url: `https://playback.test/${input.storageKey}?exp=${expiresInSeconds}`,
+      expiresInSeconds,
+    };
+  }
+
   async headObject(input: { storageKey: string }): Promise<HeadObjectResult> {
     if (this.headError) {
       throw this.headError;
@@ -228,10 +247,13 @@ export class FakeObjectStorage {
     this.createCalls = 0;
     this.completeCalls = 0;
     this.abortCalls = 0;
+    this.presignGetCalls = 0;
+    this.signedKeys = [];
     this.createError = null;
     this.completeError = null;
     this.abortError = null;
     this.headError = null;
+    this.presignGetError = null;
     this.beforeComplete = null;
     this.afterAbort = null;
     this.uploads.clear();
